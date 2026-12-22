@@ -1,4 +1,4 @@
-/* 昆山 160 分 - 智能电脑 AI 引擎（全局记牌 + 缺门追踪 + 2v2 团队配合） */
+/* 昆山 160 分 - 智能电脑 AI 引擎（实时记牌 + 缺门/主牌追踪 + 2v2 团队配合 + 残局保底/抠底） */
 (function (global) {
   'use strict';
 
@@ -6,7 +6,7 @@
   const C = KS160.CONST;
   const R = KS160.Rules;
 
-  // 创建单局记牌器
+  // 创建单局记牌器（字段与 UI 记牌器面板保持完全兼容）
   function createTracker() {
     return {
       playedByKey: Object.create(null), // key -> 已出张数 (0..4)
@@ -38,192 +38,493 @@
     tracker.tricksPlayed++;
   }
 
-  // 检查某花色某组牌在“未出且非我手牌”的剩余牌中，是否已无更大同张数牌压制（绝大顶牌判断）
-  function isBossComponent(comp, myHand, tracker, trumpSuit, levelRank) {
-    const myCounts = Object.create(null);
-    for (const c of myHand) {
-      myCounts[c.key] = (myCounts[c.key] || 0) + 1;
-    }
-
-    const effSuit = comp.effSuit;
-    const candidateKeys = [];
-
+  // 列出某有效花色的全部牌键与牌力
+  function getSuitKeySpecs(effSuit, trumpSuit, levelRank) {
+    const list = [];
     if (effSuit === 'trump') {
-      candidateKeys.push({ key: 'joker:BJ', power: 1000 });
-      candidateKeys.push({ key: 'joker:SJ', power: 900 });
+      list.push({ key: 'joker:BJ', power: 1000 });
+      list.push({ key: 'joker:SJ', power: 900 });
       if (trumpSuit) {
-        candidateKeys.push({ key: `${trumpSuit}:${levelRank}`, power: 800 });
+        list.push({ key: `${trumpSuit}:${levelRank}`, power: 800 });
       }
       for (const s of C.SUITS) {
         if (s !== trumpSuit) {
-          candidateKeys.push({ key: `${s}:${levelRank}`, power: 700 });
+          list.push({ key: `${s}:${levelRank}`, power: 700 });
         }
       }
       if (trumpSuit) {
         for (const rk of C.RANKS) {
           if (rk === levelRank) continue;
-          candidateKeys.push({ key: `${trumpSuit}:${rk}`, power: 200 + C.RANK_VALUE[rk] });
+          list.push({ key: `${trumpSuit}:${rk}`, power: 200 + C.RANK_VALUE[rk] });
         }
       }
     } else {
       for (const rk of C.RANKS) {
         if (rk === levelRank) continue;
-        candidateKeys.push({ key: `${effSuit}:${rk}`, power: C.RANK_VALUE[rk] });
+        list.push({ key: `${effSuit}:${rk}`, power: C.RANK_VALUE[rk] });
       }
     }
-
-    for (const item of candidateKeys) {
-      if (item.power <= comp.power) continue;
-      const played = tracker.playedByKey[item.key] || 0;
-      const mine = myCounts[item.key] || 0;
-      const outside = Math.max(0, C.DECK_COUNT - played - mine);
-      // 如果外界剩余张数 >= comp.count，就可能存在更大同张牌
-      if (outside >= comp.count) {
-        return false;
-      }
-    }
-    return true;
+    return list;
   }
 
-  // 检查对手是否已暴露在某副花色缺门（防止大副牌直接送给对手主毙）
-  function isOpponentVoid(seat, effSuit, tracker) {
+  // 构建当前决策瞬间的“合法可见情报快照”（仅使用已出牌、当前墩、自己手牌及庄家自己的扣底牌）
+  function buildLiveKnowledge(seat, hand, trickPlays, ctx) {
+    const { trumpSuit, levelRank, dealerSeat, tracker, bottomCards } = ctx;
+    const seenByKey = Object.create(null);
+
+    if (tracker && tracker.playedByKey) {
+      for (const k in tracker.playedByKey) {
+        seenByKey[k] = tracker.playedByKey[k];
+      }
+    }
+    for (const c of hand) {
+      seenByKey[c.key] = (seenByKey[c.key] || 0) + 1;
+    }
+    if (seat === dealerSeat && Array.isArray(bottomCards)) {
+      for (const c of bottomCards) {
+        seenByKey[c.key] = (seenByKey[c.key] || 0) + 1;
+      }
+    }
+
+    const voidSuits = [
+      new Set(tracker ? tracker.voidSuits[0] : []),
+      new Set(tracker ? tracker.voidSuits[1] : []),
+      new Set(tracker ? tracker.voidSuits[2] : []),
+      new Set(tracker ? tracker.voidSuits[3] : [])
+    ];
+
+    if (trickPlays && trickPlays.length > 0) {
+      const leadPat = trickPlays[0].pattern || R.analyzePattern(trickPlays[0].cards, trumpSuit, levelRank);
+      const leadSuit = leadPat.effSuit;
+      for (let i = 0; i < trickPlays.length; i++) {
+        const play = trickPlays[i];
+        let hasNonLead = false;
+        for (const c of play.cards) {
+          seenByKey[c.key] = (seenByKey[c.key] || 0) + 1;
+          if (i > 0 && R.getEffectiveSuit(c, trumpSuit, levelRank) !== leadSuit) {
+            hasNonLead = true;
+          }
+        }
+        if (hasNonLead) {
+          voidSuits[play.seat].add(leadSuit);
+        }
+      }
+    }
+
     const myTeam = C.SEATS[seat].team;
-    for (let s = 0; s < 4; s++) {
-      if (C.SEATS[s].team !== myTeam && tracker.voidSuits[s].has(effSuit)) {
-        return true;
+    const partnerSeat = (seat + 2) % 4;
+    const oppSeats = [0, 1, 2, 3].filter(s => C.SEATS[s].team !== myTeam);
+
+    // 计算当前墩排在自己后面尚未出牌的座位
+    const afterSeats = [];
+    if (trickPlays && trickPlays.length > 0) {
+      const leadSeat = trickPlays[0].seat;
+      for (let step = trickPlays.length + 1; step < 4; step++) {
+        afterSeats.push((leadSeat + step) % 4);
+      }
+    } else {
+      for (let step = 1; step < 4; step++) {
+        afterSeats.push((seat + step) % 4);
       }
     }
-    return false;
+    const afterOpponents = afterSeats.filter(s => C.SEATS[s].team !== myTeam);
+
+    const suitSpecCache = Object.create(null);
+    const getSpecs = (effSuit) => {
+      if (!suitSpecCache[effSuit]) {
+        suitSpecCache[effSuit] = getSuitKeySpecs(effSuit, trumpSuit, levelRank);
+      }
+      return suitSpecCache[effSuit];
+    };
+
+    const outsideCount = (key) => Math.max(0, C.DECK_COUNT - (seenByKey[key] || 0));
+
+    const remainingOutsideSuit = (effSuit) => {
+      let sum = 0;
+      for (const item of getSpecs(effSuit)) {
+        sum += outsideCount(item.key);
+      }
+      return sum;
+    };
+
+    // 检查某组牌在所有场外未见牌中是否已无更大同张数组压制
+    const isBoss = (effSuit, power, count) => {
+      for (const item of getSpecs(effSuit)) {
+        if (item.power <= power) continue;
+        if (outsideCount(item.key) >= count) return false;
+      }
+      return true;
+    };
+
+    const maxOutsidePower = (effSuit, count) => {
+      let maxP = -1;
+      for (const item of getSpecs(effSuit)) {
+        if (outsideCount(item.key) >= count && item.power > maxP) {
+          maxP = item.power;
+        }
+      }
+      return maxP;
+    };
+
+    const remainTrumpsOutside = remainingOutsideSuit('trump');
+    const allOpponentsVoidTrump = remainTrumpsOutside === 0 ||
+      oppSeats.every(s => voidSuits[s].has('trump'));
+
+    const canSeatRuff = (s, effSuit) => {
+      if (effSuit === 'trump') return false;
+      if (remainTrumpsOutside === 0) return false;
+      return voidSuits[s].has(effSuit) && !voidSuits[s].has('trump');
+    };
+
+    const isAnyOpponentVoidCanRuff = (effSuit) => {
+      if (effSuit === 'trump' || allOpponentsVoidTrump) return false;
+      return oppSeats.some(s => canSeatRuff(s, effSuit));
+    };
+
+    const isPartnerVoidCanRuff = (effSuit) => canSeatRuff(partnerSeat, effSuit);
+
+    // 关键分值局势紧张系数（临近 160 上台线或 80/240 升级线时更珍惜分牌）
+    const defScore = ctx.defenderScore || 0;
+    let pointUrgency = 1.0;
+    if (defScore >= 120 && defScore < 160) pointUrgency = 1.38;
+    else if ((defScore >= 55 && defScore < 80) || (defScore >= 205 && defScore < 240)) pointUrgency = 1.18;
+
+    return {
+      seat,
+      myTeam,
+      partnerSeat,
+      oppSeats,
+      afterSeats,
+      afterOpponents,
+      voidSuits,
+      outsideCount,
+      remainingOutsideSuit,
+      remainTrumpsOutside,
+      allOpponentsVoidTrump,
+      isBoss,
+      maxOutsidePower,
+      canSeatRuff,
+      isAnyOpponentVoidCanRuff,
+      isPartnerVoidCanRuff,
+      pointUrgency
+    };
   }
 
-  // 评估发牌过程中的叫主 / 反主决策
+  // ==================== 单张留牌价值与拆牌代价 ====================
+
+  // 基础留牌价值（越高越舍不得丢掉）
+  function getBaseKeepValue(card, trumpSuit, levelRank, knowledge) {
+    const p = R.getCardPower(card, trumpSuit, levelRank);
+    if (p >= 1000) return 122; // 大王
+    if (p >= 900) return 100;  // 小王
+    if (p >= 800) return 86;   // 主级牌
+    if (p >= 700) return 70;   // 副级牌
+    if (p >= 200) {
+      // 普通主牌：5..A -> 23..45
+      return 23 + (p - 205) * 2.4;
+    }
+    // 副牌：5..A
+    let val = 4 + (p - 5) * 1.9;
+    if (p === 14) val += 15;
+    if (knowledge) {
+      const eff = R.getEffectiveSuit(card, trumpSuit, levelRank);
+      if (knowledge.isBoss(eff, p, 1)) val += 11;
+    }
+    return val;
+  }
+
+  // 从一个同张组（大小为 groupSize）中仅抽走 takeCnt 张的拆牌代价
+  function getSplitPenalty(card, groupSize, takeCnt, trumpSuit, levelRank) {
+    if (takeCnt >= groupSize || groupSize <= 1) return 0;
+    const isT = R.isTrump(card, trumpSuit, levelRank);
+    const p = R.getCardPower(card, trumpSuit, levelRank);
+    const isHigh = isT ? p >= 211 : p >= 13;
+
+    if (groupSize === 2) {
+      return isT ? (isHigh ? 13 : 9) : (isHigh ? 9 : 6);
+    }
+    if (groupSize === 3) {
+      if (takeCnt === 1) return isT ? (isHigh ? 22 : 16) : (isHigh ? 15 : 10);
+      return isT ? (isHigh ? 18 : 13) : (isHigh ? 12 : 8);
+    }
+    // groupSize === 4
+    return isT ? 28 : 18;
+  }
+
+  // 垫牌给对手时的单张损失代价（兼顾不送分、不扔大牌/王/级牌、尽量不拆对）
+  function getDuckCardCost(card, groupSize, trumpSuit, levelRank, knowledge) {
+    const keep = getBaseKeepValue(card, trumpSuit, levelRank, knowledge);
+    const split = getSplitPenalty(card, groupSize, 1, trumpSuit, levelRank);
+    const urgency = knowledge ? knowledge.pointUrgency : 1.0;
+    const ptPenalty = (card.points || 0) * 3.8 * urgency;
+    return keep + split + ptPenalty;
+  }
+
+  // 给稳赢队友顺分时的单张收益分（越高越优先出；绝不顺主/副级牌与大王/小王/A！）
+  function getFeedCardScore(card, groupSize, trumpSuit, levelRank, knowledge) {
+    const p = R.getCardPower(card, trumpSuit, levelRank);
+    const keep = getBaseKeepValue(card, trumpSuit, levelRank, knowledge);
+    const split = getSplitPenalty(card, groupSize, 1, trumpSuit, levelRank);
+    const pts = card.points || 0;
+
+    // 关键保护：打 5/10/K 时，级牌（power >= 700）虽带分，绝不能当作普通分牌顺给队友！
+    if (p >= 700) {
+      return -200 - keep - split;
+    }
+
+    if (pts > 0) {
+      const urgency = knowledge ? knowledge.pointUrgency : 1.0;
+      const isT = R.isTrump(card, trumpSuit, levelRank);
+      // 优先顺副牌 10/K/5，次顺普通主牌 10/K/5；同等分值优先顺 10 而留 K
+      const suitAdj = isT ? -14 : 0;
+      return pts * 6.5 * urgency + suitAdj - keep * 0.45 - split * 0.85;
+    }
+
+    // 无分牌可顺时，退化为“扔最不值钱的垃圾牌”，保护 A、大主和好对子
+    return -keep - split;
+  }
+
+  // ==================== 1. 叫主 / 反主决策 ====================
+
   function chooseDeclaration(seat, hand, levelRank, currentDeclaration, dealProgress) {
     const options = R.getAvailableDeclarations(hand, levelRank, currentDeclaration, seat);
     if (options.length === 0) return null;
 
-    // 评估各花色作为主花色的牌力
+    // 统计全局硬主牌力（大小王 + 所有花色级牌），影响抢庄和反主意愿
+    let bjCnt = 0, sjCnt = 0, totalLevelCnt = 0;
+    for (const c of hand) {
+      if (c.rank === 'BJ') bjCnt++;
+      else if (c.rank === 'SJ') sjCnt++;
+      else if (c.rank === levelRank) totalLevelCnt++;
+    }
+    const globalTrumpBonus = bjCnt * 3.8 + sjCnt * 2.5 + totalLevelCnt * 1.4;
+
     const suitScore = {};
     for (const suit of C.SUITS) {
       const inSuit = hand.filter(c => c.suit === suit && c.rank !== levelRank);
       const levelCnt = hand.filter(c => c.suit === suit && c.rank === levelRank).length;
       const groups = R.groupByKey(inSuit, suit, levelRank);
-      let score = inSuit.length * 2.2 + levelCnt * 7.5;
+      let score = inSuit.length * 2.3 + levelCnt * 7.8;
       for (const g of groups) {
-        if (g.count >= 2) score += g.count * 2.0;
-        if (g.rank === 'A') score += g.count * 2.2;
+        if (g.count >= 2) score += g.count * 2.1;
+        if (g.rank === 'A') score += g.count * 2.4;
         if (g.rank === 'K') score += g.count * 1.1;
       }
       suitScore[suit] = score;
     }
 
-    // 选择分数最高的可用选项
-    options.sort((a, b) => (suitScore[b.suit] + b.count * 4) - (suitScore[a.suit] + a.count * 4));
+    options.sort((a, b) => (suitScore[b.suit] + b.count * 4.5) - (suitScore[a.suit] + a.count * 4.5));
     const best = options[0];
     const bestScore = suitScore[best.suit];
+    const effectiveScore = bestScore + globalTrumpBonus * 0.45;
 
     if (!currentDeclaration) {
-      // 发牌早期若拿到两张及以上级牌且该花色不错，果断亮主；后期有一张不错的花色也亮主
-      const threshold = dealProgress < 0.55 ? 21 : (dealProgress < 0.85 ? 16 : 10);
-      if (best.count >= 2 || bestScore >= threshold) {
-        return best;
-      }
+      const threshold = dealProgress < 0.55 ? 22 : (dealProgress < 0.85 ? 16 : 11);
+      if (best.count >= 2 && bestScore >= 16) return best;
+      if (effectiveScore >= threshold) return best;
       return null;
     }
 
-    // 自己加固
+    // 自己已亮主 -> 拿到更多同花色级牌直接加固
     if (currentDeclaration.seat === seat) {
       return best;
     }
 
-    // 队友已亮主：尽量不反队友，除非自己手握 3 张以上级牌且花色显著更强
+    // 队友已亮主 -> 除非自己 3 张以上级牌且花色压倒性更强，否则不抢队友
     const sameTeam = C.SEATS[currentDeclaration.seat].team === C.SEATS[seat].team;
     if (sameTeam) {
-      if (best.count >= 3 && bestScore >= 30) return best;
+      if (best.count >= 3 && bestScore >= 32) return best;
       return null;
     }
 
-    // 对手亮主：只要花色不差就果断反主抢主动权
-    if (best.count >= 2 && bestScore >= 16) {
+    // 对手亮主 -> 对比反主花色与当前主花色在自己手里的质量，别反成一门极差的主
+    const curSuitScore = suitScore[currentDeclaration.suit] || 0;
+    if (best.count >= 3 && bestScore >= 20) return best;
+    if (best.count >= 2 && bestScore >= 17 && bestScore >= curSuitScore - 3) {
       return best;
     }
     return null;
   }
 
-  // 庄家智能埋底：48 张手牌中精准挑选 8 张扣底
+  // ==================== 2. 庄家智能埋底（整门绝门规划 + 控分护底） ====================
+
   function chooseBuryCards(hand, trumpSuit, levelRank) {
     const target = C.BOTTOM_SIZE;
     const trumpCards = hand.filter(c => R.isTrump(c, trumpSuit, levelRank));
-    const strongTrumpControl = trumpCards.length >= 21;
+    const highTrumpCnt = trumpCards.filter(c => R.getCardPower(c, trumpSuit, levelRank) >= 700).length;
+    const strongTrumpControl = trumpCards.length >= 21 && highTrumpCnt >= 5;
+    const mediumTrumpControl = trumpCards.length >= 16;
 
-    // 统计各副花色数量，优先构造绝门（短门副牌整体埋空）
     const sideSuits = C.SUITS.filter(s => s !== trumpSuit);
-    const suitCounts = {};
+    const bySide = {};
     for (const s of sideSuits) {
-      suitCounts[s] = hand.filter(c => R.getEffectiveSuit(c, trumpSuit, levelRank) === s).length;
+      bySide[s] = hand.filter(c => R.getEffectiveSuit(c, trumpSuit, levelRank) === s);
     }
 
-    // 给每张牌计算“留牌价值”（越低越适合埋底）
-    const groupMap = new Map();
-    for (const g of R.groupByKey(hand, trumpSuit, levelRank)) {
-      groupMap.set(g.key, g);
-    }
+    const fullGroups = R.groupByKey(hand, trumpSuit, levelRank);
+    const groupSizeMap = Object.create(null);
+    for (const g of fullGroups) groupSizeMap[g.key] = g.count;
 
-    // 如果有 1~5 张的短门副花色，且不含大三张/大对 A，给该花色减分鼓励清空绝门
-    const voidBonusSuit = {};
-    for (const s of sideSuits) {
-      const len = suitCounts[s];
-      if (len > 0 && len <= 5) {
-        const sCards = hand.filter(c => R.getEffectiveSuit(c, trumpSuit, levelRank) === s);
-        const aceCnt = sCards.filter(c => c.rank === 'A').length;
-        if (aceCnt <= 1) {
-          voidBonusSuit[s] = -18 + len * 2.2;
-        }
-      }
-    }
-
-    const scored = hand.map(card => {
+    // 评价单张牌埋底的代价（越低越适合埋底）
+    const buryUnitCost = (card, groupSz) => {
       const isT = R.isTrump(card, trumpSuit, levelRank);
-      const eff = R.getEffectiveSuit(card, trumpSuit, levelRank);
-      const g = groupMap.get(card.key);
-      let keepScore = 0;
-
       if (isT) {
-        // 尽量绝不埋主牌（王与级牌极高分）
-        keepScore += 140 + R.getCardPower(card, trumpSuit, levelRank) * 0.25;
-      } else {
-        const rv = C.RANK_VALUE[card.rank] || 5;
-        keepScore += rv * 2.4;
-        if (card.rank === 'A') keepScore += 32;
-        if (g.count === 2) keepScore += 18;
-        if (g.count === 3) keepScore += 34;
-        if (g.count === 4) keepScore += 55;
+        return 180 + R.getCardPower(card, trumpSuit, levelRank) * 0.35;
+      }
+      const rv = C.RANK_VALUE[card.rank] || 5;
+      let cost = rv * 2.2;
+      if (card.rank === 'A') cost += 34;
+      if (groupSz === 2) cost += 14;
+      if (groupSz === 3) cost += 32;
+      if (groupSz === 4) cost += 56;
+      if (card.points > 0) {
+        // 扣底放分极易被抠底翻倍，只有主牌极强时才允许略微埋分
+        cost += card.points * (strongTrumpControl ? 1.5 : 4.2);
+      }
+      return cost;
+    };
 
-        // 扣底放分风险惩罚：除非主牌极强，否则极力避免把 10/K/5 埋底送对手抠底
-        if (card.points > 0) {
-          keepScore += strongTrumpControl ? (card.points * 0.9) : (card.points * 3.8);
+    // 给定必须清空的副花色集合 voidSet，构造 8 张埋底方案并评估总得分（越低越好）
+    const evaluatePlan = (voidSuitsList) => {
+      const buried = [];
+      const buriedIds = new Set();
+      for (const s of voidSuitsList) {
+        for (const c of bySide[s]) {
+          buried.push(c);
+          buriedIds.add(c.id);
         }
+      }
+      if (buried.length > target) return null;
 
-        if (voidBonusSuit[eff]) {
-          keepScore += voidBonusSuit[eff];
+      // 剩余可埋名额：从非锁定牌中按组/单张贪心挑选代价最低的牌（避免无谓拆对）
+      const needMore = target - buried.length;
+      if (needMore > 0) {
+        const pool = hand.filter(c => !buriedIds.has(c.id));
+        const poolGroups = R.groupByKey(pool, trumpSuit, levelRank);
+
+        // 构造候选单张列表，动态处理“刚好剩 >=2 个名额且低价值对子可整体埋掉”
+        const remainingPool = pool.slice();
+        const remKeyCnt = Object.create(null);
+        for (const c of remainingPool) remKeyCnt[c.key] = (remKeyCnt[c.key] || 0) + 1;
+
+        while (buried.length < target && remainingPool.length > 0) {
+          const slotsLeft = target - buried.length;
+          let bestPick = null;
+          let bestAvgCost = Infinity;
+
+          // 1) 单张埋入
+          for (const c of remainingPool) {
+            const gSz = remKeyCnt[c.key];
+            const cost = buryUnitCost(c, gSz) + (gSz === 2 ? 7 : (gSz >= 3 ? 16 : 0));
+            if (cost < bestAvgCost) {
+              bestAvgCost = cost;
+              bestPick = [c];
+            }
+          }
+
+          // 2) 若还剩 >=2 个名额，考虑整对埋掉无分小对子（比拆两个对子或埋单张分牌更干净）
+          if (slotsLeft >= 2) {
+            for (const g of poolGroups) {
+              const avail = remainingPool.filter(c => c.key === g.key);
+              if (avail.length === 2 && !R.isTrump(avail[0], trumpSuit, levelRank)) {
+                const pairAvg = buryUnitCost(avail[0], 1) + 4; // 整对埋掉不产生拆对惩罚
+                if (pairAvg < bestAvgCost) {
+                  bestAvgCost = pairAvg;
+                  bestPick = avail.slice(0, 2);
+                }
+              }
+            }
+          }
+
+          if (!bestPick) break;
+          for (const c of bestPick) {
+            buried.push(c);
+            buriedIds.add(c.id);
+            remKeyCnt[c.key]--;
+            const idx = remainingPool.indexOf(c);
+            if (idx !== -1) remainingPool.splice(idx, 1);
+          }
         }
       }
 
-      return { card, keepScore };
-    });
+      if (buried.length !== target) return null;
 
-    scored.sort((a, b) => a.keepScore - b.keepScore);
-    return scored.slice(0, target).map(x => x.card);
+      // 计算整套方案的总代价
+      let totalCost = 0;
+      let buriedPts = 0;
+      const buriedByKey = Object.create(null);
+      for (const c of buried) {
+        buriedByKey[c.key] = (buriedByKey[c.key] || 0) + 1;
+        buriedPts += c.points || 0;
+      }
+
+      for (const c of buried) {
+        const origCnt = groupSizeMap[c.key] || 1;
+        const bCnt = buriedByKey[c.key] || 1;
+        // 若把某对子/三张只埋了一半，额外加拆组罚分
+        const splitAdj = (bCnt < origCnt && !R.isTrump(c, trumpSuit, levelRank)) ? 6 : 0;
+        totalCost += buryUnitCost(c, bCnt === origCnt ? Math.min(origCnt, 2) : origCnt) + splitAdj;
+      }
+
+      // 扣底总分非线性惩罚（一次埋 25+ 分极危险，除非绝对主控）
+      if (!strongTrumpControl && buriedPts >= 15) {
+        totalCost += (buriedPts - 10) * 2.8;
+      }
+
+      // 完整绝门奖励：统计扣底后手中彻底清空的副花色数量
+      let fullVoidCount = 0;
+      for (const s of sideSuits) {
+        const keptInSuit = bySide[s].filter(c => !buriedIds.has(c.id)).length;
+        if (keptInSuit === 0 && bySide[s].length > 0) {
+          fullVoidCount++;
+        } else if (keptInSuit === 1) {
+          // 留 1 张孤牌既没造出绝门又容易送人，略微扣分（除非那 1 张是 A）
+          const lone = bySide[s].find(c => !buriedIds.has(c.id));
+          if (lone && lone.rank !== 'A') totalCost += 8;
+        }
+      }
+
+      const voidReward = mediumTrumpControl ? 34 : 22;
+      totalCost -= fullVoidCount * voidReward;
+
+      return { cards: buried, totalCost };
+    };
+
+    // 枚举副花色子集（3 个副花色共 2^3 = 8 种绝门规划）
+    let bestPlan = null;
+    const subsetCount = 1 << sideSuits.length;
+    for (let mask = 0; mask < subsetCount; mask++) {
+      const chosenSuits = [];
+      let sumLen = 0;
+      for (let i = 0; i < sideSuits.length; i++) {
+        if (mask & (1 << i)) {
+          chosenSuits.push(sideSuits[i]);
+          sumLen += bySide[sideSuits[i]].length;
+        }
+      }
+      if (sumLen > target) continue;
+      const plan = evaluatePlan(chosenSuits);
+      if (plan && (!bestPlan || plan.totalCost < bestPlan.totalCost)) {
+        bestPlan = plan;
+      }
+    }
+
+    return bestPlan ? bestPlan.cards : hand.slice(0, target);
   }
 
-  // 生成所有在某有效花色下满足昆山 160 分规则的合法跟牌候选组合（高效启发式构造）
-  function buildFollowCandidate(handInSuit, leadCount, req, trumpSuit, levelRank, mode, targetPower) {
-    // mode: 'min'（最小牌且尽量不放分）, 'feed'（尽量送分）, 'beatMin'（最小压过）, 'beatMax'（顶大牌压过）
+  // ==================== 3. 合法跟牌候选构造器 ====================
+
+  // 在同一花色内按指定策略构造一套 100% 满足 req 强制跟牌要求的组合
+  function buildFollowCandidate(handInSuit, leadCount, leadShape, req, trumpSuit, levelRank, mode, targetPower, knowledge, allowSplitHigherForPair) {
+    // mode: 'duck' | 'feed' | 'beatMin' | 'beatBoss' | 'beatStrong'
     const groups = R.groupByKey(handInSuit, trumpSuit, levelRank);
     const chosen = [];
     const usedIds = new Set();
 
+    const availCards = (g) => g.cards.filter(c => !usedIds.has(c.id));
+
     const pickFromGroup = (g, cnt) => {
-      const avail = g.cards.filter(c => !usedIds.has(c.id));
+      const avail = availCards(g);
       const take = avail.slice(0, cnt);
       for (const c of take) {
         chosen.push(c);
@@ -232,99 +533,178 @@
       return take.length;
     };
 
-    // 组排序策略
-    const sortGroupsForPick = (list, needSize) => {
+    // 对可用来填补 needSize 槽位的候选组排序（排在最前的最优）
+    const sortGroups = (list, needSize, slotTargetPower) => {
       const copy = list.slice();
-      if (mode === 'beatMin') {
-        // 先找刚好 > targetPower 中最小的，再找其余最小的
-        copy.sort((a, b) => {
-          const aBeat = a.power > targetPower ? 0 : 1;
-          const bBeat = b.power > targetPower ? 0 : 1;
-          if (aBeat !== bBeat) return aBeat - bBeat;
-          if (aBeat === 0) return a.power - b.power;
-          return a.power - b.power;
-        });
-      } else if (mode === 'beatMax') {
-        copy.sort((a, b) => b.power - a.power);
-      } else if (mode === 'feed') {
-        // 顺分模式：优先 10/K/5，但尽量不送 A/王/级牌
-        copy.sort((a, b) => {
-          const aPts = a.cards[0].points || 0;
-          const bPts = b.cards[0].points || 0;
-          if (bPts !== aPts) return bPts - aPts;
-          return a.power - b.power;
-        });
-      } else {
-        // 'min'：最小非分牌优先，尽量不拆更大的同张组
-        copy.sort((a, b) => {
-          const aExact = a.count === needSize ? 0 : 1;
-          const bExact = b.count === needSize ? 0 : 1;
-          if (aExact !== bExact) return aExact - bExact;
-          const aPts = a.cards[0].points || 0;
-          const bPts = b.cards[0].points || 0;
-          if (aPts !== bPts) return aPts - bPts;
-          return a.power - b.power;
-        });
-      }
+      copy.sort((a, b) => {
+        const aAvail = availCards(a).length;
+        const bAvail = availCards(b).length;
+        const aCard = a.cards[0];
+        const bCard = b.cards[0];
+
+        if (mode === 'feed') {
+          const aScore = getFeedCardScore(aCard, aAvail, trumpSuit, levelRank, knowledge) * needSize
+            - getSplitPenalty(aCard, aAvail, needSize, trumpSuit, levelRank);
+          const bScore = getFeedCardScore(bCard, bAvail, trumpSuit, levelRank, knowledge) * needSize
+            - getSplitPenalty(bCard, bAvail, needSize, trumpSuit, levelRank);
+          return bScore - aScore;
+        }
+
+        if (mode === 'duck') {
+          const aCost = getDuckCardCost(aCard, aAvail, trumpSuit, levelRank, knowledge) * needSize
+            + getSplitPenalty(aCard, aAvail, needSize, trumpSuit, levelRank);
+          const bCost = getDuckCardCost(bCard, bAvail, trumpSuit, levelRank, knowledge) * needSize
+            + getSplitPenalty(bCard, bAvail, needSize, trumpSuit, levelRank);
+          return aCost - bCost;
+        }
+
+        // beatMin / beatBoss / beatStrong
+        const aBeat = a.power > slotTargetPower ? 0 : 1;
+        const bBeat = b.power > slotTargetPower ? 0 : 1;
+        if (aBeat !== bBeat) return aBeat - bBeat;
+
+        if (aBeat === 0) {
+          if (mode === 'beatBoss') {
+            const aBoss = knowledge && knowledge.isBoss(a.effSuit, a.power, needSize) ? 0 : 1;
+            const bBoss = knowledge && knowledge.isBoss(b.effSuit, b.power, needSize) ? 0 : 1;
+            if (aBoss !== bBoss) return aBoss - bBoss;
+            // 同为绝大顶牌时，选代价最小的顶牌（例如小王已顶大就别交大王）
+            const aCost = getBaseKeepValue(aCard, trumpSuit, levelRank, knowledge) * needSize
+              + getSplitPenalty(aCard, aAvail, needSize, trumpSuit, levelRank);
+            const bCost = getBaseKeepValue(bCard, trumpSuit, levelRank, knowledge) * needSize
+              + getSplitPenalty(bCard, bAvail, needSize, trumpSuit, levelRank);
+            if (aBoss === 0) return aCost - bCost;
+            // 都不是绝大时，优先不拆更大同张、且不轻易交裸分牌（10/K），然后按牌力大优先
+            const aRisk = (aCard.points || 0) * 1.5 + getSplitPenalty(aCard, aAvail, needSize, trumpSuit, levelRank);
+            const bRisk = (bCard.points || 0) * 1.5 + getSplitPenalty(bCard, bAvail, needSize, trumpSuit, levelRank);
+            if (b.power !== a.power) return (b.power - bRisk * 0.3) - (a.power - aRisk * 0.3);
+            return aCost - bCost;
+          }
+
+          if (mode === 'beatStrong') {
+            const aSplit = getSplitPenalty(aCard, aAvail, needSize, trumpSuit, levelRank);
+            const bSplit = getSplitPenalty(bCard, bAvail, needSize, trumpSuit, levelRank);
+            if (b.power !== a.power) return (b.power - bSplit * 0.4) - (a.power - aSplit * 0.4);
+            return aSplit - bSplit;
+          }
+
+          // beatMin（4 号位或尽量省牌压过）：选总代价最低的能压过组合，顺手保自己分牌加分
+          const aCost = getBaseKeepValue(aCard, trumpSuit, levelRank, knowledge) * needSize
+            + getSplitPenalty(aCard, aAvail, needSize, trumpSuit, levelRank)
+            - (aCard.points || 0) * needSize * 1.2;
+          const bCost = getBaseKeepValue(bCard, trumpSuit, levelRank, knowledge) * needSize
+            + getSplitPenalty(bCard, bAvail, needSize, trumpSuit, levelRank)
+            - (bCard.points || 0) * needSize * 1.2;
+          return aCost - bCost;
+        }
+
+        // 都压不过时退化为 duck 代价
+        const aCost = getDuckCardCost(aCard, aAvail, trumpSuit, levelRank, knowledge);
+        const bCost = getDuckCardCost(bCard, bAvail, trumpSuit, levelRank, knowledge);
+        return aCost - bCost;
+      });
       return copy;
     };
 
+    const isBeatMode = mode === 'beatMin' || mode === 'beatBoss' || mode === 'beatStrong';
+    let primaryBeaten = false;
+
     // 1. 满足四同张要求
     for (let i = 0; i < req.q4; i++) {
-      const avail = groups.filter(g => g.cards.filter(c => !usedIds.has(c.id)).length >= 4);
+      const avail = groups.filter(g => availCards(g).length >= 4);
       if (avail.length === 0) break;
-      const sorted = sortGroupsForPick(avail, 4);
+      const sorted = sortGroups(avail, 4, primaryBeaten ? -1 : targetPower);
       pickFromGroup(sorted[0], 4);
+      if (isBeatMode && sorted[0].power > targetPower) primaryBeaten = true;
     }
 
     // 2. 满足三同张要求
     for (let i = 0; i < req.q3; i++) {
-      const avail = groups.filter(g => g.cards.filter(c => !usedIds.has(c.id)).length >= 3);
+      const avail = groups.filter(g => availCards(g).length >= 3);
       if (avail.length === 0) break;
-      const sorted = sortGroupsForPick(avail, 3);
+      const sorted = sortGroups(avail, 3, primaryBeaten ? -1 : targetPower);
       pickFromGroup(sorted[0], 3);
+      if (isBeatMode && sorted[0].power > targetPower) primaryBeaten = true;
     }
 
-    // 3. 满足对子要求（在 min 模式下尊重“三同张可不拆”，优先用纯对子；beat 模式下可选压人的对子）
+    // 3. 满足对子要求（默认尊重“三同张可不拆”，仅在明确授权且想赢大墩时才允许拆三/四同张）
     for (let i = 0; i < req.q2; i++) {
-      let avail = groups.filter(g => g.cards.filter(c => !usedIds.has(c.id)).length === 2);
+      let avail = allowSplitHigherForPair
+        ? groups.filter(g => availCards(g).length >= 2)
+        : groups.filter(g => availCards(g).length === 2);
       if (avail.length === 0) {
-        avail = groups.filter(g => g.cards.filter(c => !usedIds.has(c.id)).length >= 2);
+        avail = groups.filter(g => availCards(g).length >= 2);
       }
       if (avail.length === 0) break;
-      const sorted = sortGroupsForPick(avail, 2);
+      const sorted = sortGroups(avail, 2, primaryBeaten ? -1 : targetPower);
       pickFromGroup(sorted[0], 2);
+      if (isBeatMode && sorted[0].power > targetPower) primaryBeaten = true;
     }
 
-    // 4. 补齐剩余张数
+    // 4. 补齐剩余单张
     const remainNeed = leadCount - chosen.length;
     if (remainNeed > 0) {
       const leftover = handInSuit.filter(c => !usedIds.has(c.id));
-      // 计算剩余每张牌所属组的当前剩余张数，尽量不拆对子/三同张
       const remGroupSize = Object.create(null);
       for (const c of leftover) remGroupSize[c.key] = (remGroupSize[c.key] || 0) + 1;
 
-      leftover.sort((a, b) => {
-        if (mode === 'feed') {
-          if ((b.points || 0) !== (a.points || 0)) return (b.points || 0) - (a.points || 0);
-          return R.getCardPower(a, trumpSuit, levelRank) - R.getCardPower(b, trumpSuit, levelRank);
-        }
-        if (mode === 'beatMin' && leadCount === 1) {
+      if (leadCount === 1 && isBeatMode) {
+        // 单张争墩：用按组/单张精确估价选最优压牌
+        leftover.sort((a, b) => {
           const ap = R.getCardPower(a, trumpSuit, levelRank);
           const bp = R.getCardPower(b, trumpSuit, levelRank);
           const ab = ap > targetPower ? 0 : 1;
           const bb = bp > targetPower ? 0 : 1;
           if (ab !== bb) return ab - bb;
-          return ap - bp;
-        }
-        if (mode === 'beatMax' && leadCount === 1) {
-          return R.getCardPower(b, trumpSuit, levelRank) - R.getCardPower(a, trumpSuit, levelRank);
-        }
-        // min 垫小牌：先单张，再无分，再低点数
-        if (remGroupSize[a.key] !== remGroupSize[b.key]) return remGroupSize[a.key] - remGroupSize[b.key];
-        if ((a.points || 0) !== (b.points || 0)) return (a.points || 0) - (b.points || 0);
-        return R.getCardPower(a, trumpSuit, levelRank) - R.getCardPower(b, trumpSuit, levelRank);
-      });
+
+          if (ab === 0) {
+            const eff = R.getEffectiveSuit(a, trumpSuit, levelRank);
+            if (mode === 'beatBoss') {
+              const aBoss = knowledge && knowledge.isBoss(eff, ap, 1) ? 0 : 1;
+              const bBoss = knowledge && knowledge.isBoss(eff, bp, 1) ? 0 : 1;
+              if (aBoss !== bBoss) return aBoss - bBoss;
+              const aCost = getBaseKeepValue(a, trumpSuit, levelRank, knowledge)
+                + getSplitPenalty(a, remGroupSize[a.key], 1, trumpSuit, levelRank);
+              const bCost = getBaseKeepValue(b, trumpSuit, levelRank, knowledge)
+                + getSplitPenalty(b, remGroupSize[b.key], 1, trumpSuit, levelRank);
+              if (aBoss === 0) {
+                // 同为绝大牌时，优先顺手吃掉自己的顶大分牌（如已成顶牌的 K），再选省牌的
+                return (aCost - (a.points || 0) * 1.6) - (bCost - (b.points || 0) * 1.6);
+              }
+              // 都不是绝大时，避免 2/3 号位盲目送裸 K/10 被对手 A 吃掉
+              const aScore = ap - (a.points || 0) * 2.2 - getSplitPenalty(a, remGroupSize[a.key], 1, trumpSuit, levelRank) * 0.6;
+              const bScore = bp - (b.points || 0) * 2.2 - getSplitPenalty(b, remGroupSize[b.key], 1, trumpSuit, levelRank) * 0.6;
+              return bScore - aScore;
+            }
+            if (mode === 'beatStrong') {
+              const aScore = ap - getSplitPenalty(a, remGroupSize[a.key], 1, trumpSuit, levelRank) * 0.8;
+              const bScore = bp - getSplitPenalty(b, remGroupSize[b.key], 1, trumpSuit, levelRank) * 0.8;
+              return bScore - aScore;
+            }
+            // beatMin（4 号位或省牌压）：成本最低的压牌，且顺手保住自己的分牌（如 K/10 压 Q/9）！
+            const aCost = getBaseKeepValue(a, trumpSuit, levelRank, knowledge)
+              + getSplitPenalty(a, remGroupSize[a.key], 1, trumpSuit, levelRank)
+              - (a.points || 0) * 1.8;
+            const bCost = getBaseKeepValue(b, trumpSuit, levelRank, knowledge)
+              + getSplitPenalty(b, remGroupSize[b.key], 1, trumpSuit, levelRank)
+              - (b.points || 0) * 1.8;
+            return aCost - bCost;
+          }
+          return getDuckCardCost(a, remGroupSize[a.key], trumpSuit, levelRank, knowledge)
+            - getDuckCardCost(b, remGroupSize[b.key], trumpSuit, levelRank, knowledge);
+        });
+      } else if (mode === 'feed') {
+        leftover.sort((a, b) =>
+          getFeedCardScore(b, remGroupSize[b.key], trumpSuit, levelRank, knowledge)
+          - getFeedCardScore(a, remGroupSize[a.key], trumpSuit, levelRank, knowledge)
+        );
+      } else {
+        // duck 或多张赢墩后的补牌：按最低损失代价垫牌
+        leftover.sort((a, b) =>
+          getDuckCardCost(a, remGroupSize[a.key], trumpSuit, levelRank, knowledge)
+          - getDuckCardCost(b, remGroupSize[b.key], trumpSuit, levelRank, knowledge)
+        );
+      }
 
       for (let i = 0; i < remainNeed && i < leftover.length; i++) {
         chosen.push(leftover[i]);
@@ -334,100 +714,125 @@
     return chosen;
   }
 
-  // 在主牌中寻找满足 leadShape 且严格压过 currentWinPowers 的最小毙牌组合
-  function findCheapestRuff(trumpCards, leadShape, currentWinner, trumpSuit, levelRank) {
-    const groups = R.groupByKey(trumpCards, trumpSuit, levelRank);
-    // 按牌力从小到大尝试构造结构匹配
-    const sortedAsc = groups.slice().sort((a, b) => a.power - b.power);
+  // ==================== 4. 智能主牌毙牌选择（修复跳对扔大王的 Bug） ====================
 
-    // 针对常见单组件结构（[1], [2], [3], [4]）精确找最小能盖过的组
+  function findBestRuff(trumpCards, leadShape, currentWinner, trumpSuit, levelRank, playersAfter, wantStrong, knowledge) {
+    const groups = R.groupByKey(trumpCards, trumpSuit, levelRank);
+
+    // 常见单组件结构（单/对/三/四）：精确评估每个可毙组，取综合代价最低者
     if (leadShape.length === 1) {
       const k = leadShape[0];
       const targetPower = currentWinner.isRuff ? currentWinner.powers[0] : -1;
-      for (const g of sortedAsc) {
-        if (g.count >= k && g.power > targetPower) {
-          // 尽量不拆更大的同张组（除非没有刚好相等张数的能盖过）
-          const exact = sortedAsc.find(x => x.count === k && x.power > targetPower);
-          const pick = exact || g;
-          return pick.cards.slice(0, k);
+      const candidates = groups.filter(g => g.count >= k && g.power > targetPower);
+      if (candidates.length === 0) return null;
+
+      let bestCand = null;
+      let bestScore = Infinity;
+
+      for (const g of candidates) {
+        const card = g.cards[0];
+        const base = getBaseKeepValue(card, trumpSuit, levelRank, knowledge) * k;
+        const split = getSplitPenalty(card, g.count, k, trumpSuit, levelRank);
+        const pts = (card.points || 0) * k;
+        const isBossTrump = knowledge && knowledge.isBoss('trump', g.power, k);
+
+        let cost = base + split;
+        if (playersAfter > 0 && !isBossTrump) {
+          // 后面还有对手时，用带分普通主牌（主10/主K/主5）毙牌容易被超毙送分
+          if (pts > 0 && g.power < 700) cost += pts * 2.4;
+          // 如果后面对手也缺门（wantStrong=true），鼓励用较高主牌防止被轻松超毙
+          if (wantStrong) {
+            if (g.power >= 700) cost -= 16;
+            else cost -= (g.power - 205) * 1.1;
+          }
+        } else if (playersAfter === 0 && pts > 0 && g.power < 700) {
+          // 4 号位用普通主牌 10/K/5 毙牌相当于稳稳保分/抓分，给奖励！
+          cost -= pts * 1.4;
+        }
+
+        if (cost < bestScore) {
+          bestScore = cost;
+          bestCand = g.cards.slice(0, k);
         }
       }
-      return null;
+      return bestCand;
     }
 
-    // 针对甩牌结构（多组件）贪心从最小满足条件的组开始配对
-    const used = new Set();
-    const chosen = [];
-    for (const need of leadShape) {
-      const candidate = sortedAsc.find(g => {
-        const avail = g.cards.filter(c => !used.has(c.id));
-        return avail.length >= need;
-      });
-      if (!candidate) return null;
-      const take = candidate.cards.filter(c => !used.has(c.id)).slice(0, need);
-      for (const c of take) {
-        used.add(c.id);
-        chosen.push(c);
-      }
-    }
-
-    const powers = R.matchStructurePowers(chosen, leadShape, trumpSuit, levelRank);
-    if (!powers) return null;
-    if (currentWinner.isRuff && !R.isPowerVectorGreater(powers, currentWinner.powers)) {
-      // 尝试用最大主牌重配超毙
-      const sortedDesc = groups.slice().sort((a, b) => b.power - a.power);
-      const used2 = new Set();
-      const chosen2 = [];
+    // 多组件甩牌毙牌：先尝试按代价从低到高构造，不够大再尝试按牌力从高到低构造
+    const buildMulti = (orderedGroups) => {
+      const used = new Set();
+      const chosen = [];
       for (const need of leadShape) {
-        const cand = sortedDesc.find(g => g.cards.filter(c => !used2.has(c.id)).length >= need);
+        const cand = orderedGroups.find(g => g.cards.filter(c => !used.has(c.id)).length >= need);
         if (!cand) return null;
-        const take = cand.cards.filter(c => !used2.has(c.id)).slice(0, need);
+        const take = cand.cards.filter(c => !used.has(c.id)).slice(0, need);
         for (const c of take) {
-          used2.add(c.id);
-          chosen2.push(c);
+          used.add(c.id);
+          chosen.push(c);
         }
       }
-      const powers2 = R.matchStructurePowers(chosen2, leadShape, trumpSuit, levelRank);
-      if (!powers2 || !R.isPowerVectorGreater(powers2, currentWinner.powers)) return null;
-      return chosen2;
-    }
-    return chosen;
+      const powers = R.matchStructurePowers(chosen, leadShape, trumpSuit, levelRank);
+      if (!powers) return null;
+      if (currentWinner.isRuff && !R.isPowerVectorGreater(powers, currentWinner.powers)) return null;
+      return chosen;
+    };
+
+    const byCostAsc = groups.slice().sort((a, b) => {
+      const ca = getBaseKeepValue(a.cards[0], trumpSuit, levelRank, knowledge);
+      const cb = getBaseKeepValue(b.cards[0], trumpSuit, levelRank, knowledge);
+      return ca - cb;
+    });
+    const cheap = buildMulti(byCostAsc);
+    if (cheap && !wantStrong) return cheap;
+
+    const byPowerDesc = groups.slice().sort((a, b) => b.power - a.power);
+    return buildMulti(byPowerDesc) || cheap;
   }
 
-  // 选择缺门/补牌时的垫牌（feed=true 顺分给队友，feed=false 垫垃圾小牌保分）
-  function pickDiscardCards(pool, count, trumpSuit, levelRank, feedPoints) {
-    if (count <= 0) return [];
+  // ==================== 5. 缺门/补牌垫牌选择（支持造绝门与安全顺分） ====================
+
+  function pickDiscardCards(pool, count, trumpSuit, levelRank, feedPoints, knowledge) {
+    if (count <= 0 || pool.length === 0) return [];
     const groupSize = Object.create(null);
-    for (const c of pool) groupSize[c.key] = (groupSize[c.key] || 0) + 1;
+    const suitCount = Object.create(null);
+    for (const c of pool) {
+      groupSize[c.key] = (groupSize[c.key] || 0) + 1;
+      const eff = R.getEffectiveSuit(c, trumpSuit, levelRank);
+      suitCount[eff] = (suitCount[eff] || 0) + 1;
+    }
 
     const sorted = pool.slice().sort((a, b) => {
       const aT = R.isTrump(a, trumpSuit, levelRank) ? 1 : 0;
       const bT = R.isTrump(b, trumpSuit, levelRank) ? 1 : 0;
-      if (aT !== bT) return aT - bT; // 优先垫副牌，不浪费主牌
+      if (aT !== bT) return aT - bT; // 始终优先垫副牌，绝不轻易浪费主牌
+
+      const aEff = R.getEffectiveSuit(a, trumpSuit, levelRank);
+      const bEff = R.getEffectiveSuit(b, trumpSuit, levelRank);
 
       if (feedPoints) {
-        // 顺分给队友：优先送出 10/K/5，单张优先于拆对
-        const ap = a.points || 0;
-        const bp = b.points || 0;
-        if (bp !== ap) return bp - ap;
-        if (groupSize[a.key] !== groupSize[b.key]) return groupSize[a.key] - groupSize[b.key];
-        return R.getCardPower(a, trumpSuit, levelRank) - R.getCardPower(b, trumpSuit, levelRank);
+        const aScore = getFeedCardScore(a, groupSize[a.key], trumpSuit, levelRank, knowledge)
+          + (!aT && suitCount[aEff] <= 2 ? 6 : 0);
+        const bScore = getFeedCardScore(b, groupSize[b.key], trumpSuit, levelRank, knowledge)
+          + (!bT && suitCount[bEff] <= 2 ? 6 : 0);
+        return bScore - aScore;
       }
 
-      // 防止给对手送分：无分单小牌最先垫
-      const ap = a.points || 0;
-      const bp = b.points || 0;
-      if (ap !== bp) return ap - bp;
-      if (groupSize[a.key] !== groupSize[b.key]) return groupSize[a.key] - groupSize[b.key];
-      return R.getCardPower(a, trumpSuit, levelRank) - R.getCardPower(b, trumpSuit, levelRank);
+      // 防止送分，同时倾向清理短门（1~2 张无大牌的副花色）顺手造绝门
+      const aVoidBonus = (!aT && suitCount[aEff] <= 2 && a.rank !== 'A' && (a.points || 0) === 0) ? -4.5 : 0;
+      const bVoidBonus = (!bT && suitCount[bEff] <= 2 && b.rank !== 'A' && (b.points || 0) === 0) ? -4.5 : 0;
+      const aCost = getDuckCardCost(a, groupSize[a.key], trumpSuit, levelRank, knowledge) + aVoidBonus;
+      const bCost = getDuckCardCost(b, groupSize[b.key], trumpSuit, levelRank, knowledge) + bVoidBonus;
+      return aCost - bCost;
     });
 
     return sorted.slice(0, count);
   }
 
-  // 智能首家出牌决策
+  // ==================== 6. 智能首家出牌决策 ====================
+
   function chooseLeadPlay(seat, hand, ctx) {
-    const { trumpSuit, levelRank, dealerSeat, tracker } = ctx;
+    const { trumpSuit, levelRank, dealerSeat, tracker, bottomCards } = ctx;
+    const knowledge = buildLiveKnowledge(seat, hand, [], ctx);
     const isDealerTeam = C.SEATS[seat].team === C.SEATS[dealerSeat].team;
 
     const byEffSuit = { trump: [], spade: [], heart: [], club: [], diamond: [] };
@@ -437,103 +842,239 @@
 
     const trumpCards = byEffSuit.trump;
     const sideSuits = C.SUITS.filter(s => s !== trumpSuit && byEffSuit[s].length > 0);
+    const tGroups = R.groupByKey(trumpCards, trumpSuit, levelRank);
 
-    // 1. 检查是否存在“全顶大安全甩牌”（同花色内多个绝大组件）
+    // 庄家是否需要保底（庄家自己知道底牌是否有分；队友默认底牌可能有分）
+    const knownBottomZero = (seat === dealerSeat && Array.isArray(bottomCards) && R.sumPoints(bottomCards) === 0);
+    const needProtectBottom = isDealerTeam && !knownBottomZero;
+
+    // 检查某花色是否存在 100% 安全的绝大甩牌
     const checkSafeThrow = (effSuit, cards) => {
       if (cards.length < 2) return null;
-      if (effSuit !== 'trump' && isOpponentVoid(seat, effSuit, tracker)) return null;
+      if (effSuit !== 'trump') {
+        if (knowledge.isAnyOpponentVoidCanRuff(effSuit)) return null;
+        // 若场外该副花色已剩不多且对手还有主，别轻易大把甩分牌遭毙
+        const remOut = knowledge.remainingOutsideSuit(effSuit);
+        if (!knowledge.allOpponentsVoidTrump && remOut < 7) return null;
+      }
       const groups = R.groupByKey(cards, trumpSuit, levelRank);
-      const bosses = groups.filter(g => isBossComponent(g, hand, tracker, trumpSuit, levelRank));
+      const bosses = groups.filter(g => knowledge.isBoss(effSuit, g.power, g.count));
       if (bosses.length >= 2) {
-        // 最多一次甩 3 个组件，避免单次出完留不住尾牌控场
         const take = bosses.slice(0, 3);
         const flat = [];
         for (const g of take) flat.push(...g.cards);
+        // 副牌甩牌如果包含大量分牌且场外余张偏紧，放弃冒险甩牌改单出
+        if (effSuit !== 'trump' && !knowledge.allOpponentsVoidTrump) {
+          const pts = R.sumPoints(flat);
+          if (pts >= 15 && knowledge.remainingOutsideSuit(effSuit) < 11) return null;
+        }
         return flat;
       }
       return null;
     };
 
-    // 残局（手牌 <= 8）：如果是抓分方，优先保留最大主牌对/三/四到最后一手冲抠底！
     const inEndgame = hand.length <= 8;
-    const reserveForKoudi = !isDealerTeam && inEndgame && trumpCards.length >= 2;
 
-    // 2. 优先出安全的副牌大四/大三/大对或安全甩牌（对手未缺门）
+    // ---------- 阶段 A：残局收官保底 / 冲抠底规划 ----------
+    if (inEndgame) {
+      // 1) 若全手牌同花色且全部顶大，直接一次甩完必胜（闲家还能拿最高抠底倍数）
+      if (sideSuits.length === 0 && trumpCards.length === hand.length) {
+        const allBoss = tGroups.every(g => knowledge.isBoss('trump', g.power, g.count));
+        if (allBoss) {
+          if (tGroups.length >= 2) return trumpCards.slice();
+          return tGroups[0].cards.slice();
+        }
+      }
+
+      // 2) 仅剩主牌且已到最后 2 墩（手牌 <= 4、两组牌）时的精准保底 / 冲抠底留牌
+      if (sideSuits.length === 0 && hand.length <= 4 && tGroups.length === 2) {
+        const bossT = tGroups.find(g => knowledge.isBoss('trump', g.power, g.count));
+        const weakT = tGroups.find(g => !knowledge.isBoss('trump', g.power, g.count));
+        if (bossT && weakT && !knowledge.allOpponentsVoidTrump) {
+          // 庄家保底或闲家留强主冲最后一墩抠底：先交弱主，保留绝大主吃最后一墩！
+          if (needProtectBottom || !isDealerTeam) {
+            return weakT.cards.slice();
+          }
+        }
+      }
+
+      // 3) 闲家残局冲抠底：手握强主多张（对/三/四）或顶大主且仍有副牌时，先清副牌，把强主留到最后冲抠底
+      if (!isDealerTeam && sideSuits.length > 0 && trumpCards.length >= 2) {
+        const hasKoudiWeapon = tGroups.some(g =>
+          (g.count >= 2 && g.power >= 210) || knowledge.isBoss('trump', g.power, g.count)
+        );
+        if (hasKoudiWeapon) {
+          const safeSideBoss = findBestSideBossLead(sideSuits, byEffSuit, knowledge, trumpSuit, levelRank, hand.length, false);
+          if (safeSideBoss) return safeSideBoss;
+          const probe = findBestSideProbeLead(sideSuits, byEffSuit, knowledge, trumpSuit, levelRank, isDealerTeam);
+          if (probe) return probe;
+        }
+      }
+    }
+
+    // ---------- 阶段 B：优先收安全的副牌绝大甩牌与顶大多张（对/三/四） ----------
+    // 先把稳拿牌权的副牌大对/大三/甩牌收割，既保牌权又能让队友顺分，再考虑吊主！
     for (const s of sideSuits) {
-      if (isOpponentVoid(seat, s, tracker)) continue;
       const safeThrow = checkSafeThrow(s, byEffSuit[s]);
-      if (safeThrow && (!reserveForKoudi || safeThrow.length < hand.length)) {
-        return safeThrow;
+      if (safeThrow) return safeThrow;
+    }
+    const bossSideMulti = findBestSideBossLead(sideSuits, byEffSuit, knowledge, trumpSuit, levelRank, hand.length, true);
+    if (bossSideMulti) return bossSideMulti;
+
+    // ---------- 阶段 C：庄家方主动吊主 / 闲家绝对主控反吊主 ----------
+    const shouldPullTrump = !knowledge.allOpponentsVoidTrump && (
+      (isDealerTeam && (
+        (trumpCards.length >= 10 && tracker.tricksPlayed < 11) ||
+        (trumpCards.length >= 7 && trumpCards.length >= knowledge.remainTrumpsOutside * 0.58)
+      )) ||
+      (!isDealerTeam && !inEndgame && trumpCards.length >= 15 && trumpCards.length >= knowledge.remainTrumpsOutside * 0.68)
+    );
+
+    if (shouldPullTrump) {
+      // 1) 顶大主对/三/四（既清主又保牌权，最凶悍）
+      const bossMultiT = tGroups.find(g => g.count >= 2 && knowledge.isBoss('trump', g.power, g.count));
+      if (bossMultiT) return bossMultiT.cards.slice();
+
+      // 2) 安全主牌甩牌（非残局留底期）
+      if (!inEndgame) {
+        const safeTThrow = checkSafeThrow('trump', trumpCards);
+        if (safeTThrow) return safeTThrow;
       }
-      const groups = R.groupByKey(byEffSuit[s], trumpSuit, levelRank);
-      for (const g of groups) {
-        if (g.count >= 2 && isBossComponent(g, hand, tracker, trumpSuit, levelRank)) {
-          return g.cards.slice();
-        }
+
+      // 3) 顶大单主（保持牌权继续清主）
+      const bossSingleT = tGroups.find(g => g.count === 1 && knowledge.isBoss('trump', g.power, 1));
+      if (bossSingleT) return bossSingleT.cards.slice();
+
+      // 4) 仅在自己没有副牌顶大单 A 可收时，才出无分中等主牌吊主（避免白白交出牌权让对手先收副牌！）
+      const hasSafeSideAce = !!findBestSideBossLead(sideSuits, byEffSuit, knowledge, trumpSuit, levelRank, hand.length, false);
+      if (!hasSafeSideAce) {
+        const cleanMidT = tGroups
+          .filter(g => g.count === 1 && g.power < 700 && (g.cards[0].points || 0) === 0)
+          .sort((a, b) => b.power - a.power)[0];
+        if (cleanMidT) return cleanMidT.cards.slice();
       }
     }
 
-    // 3. 庄家方若主牌充裕且未清完对手主牌，主动吊主（出顶大主或中等主单/主对）
-    if (isDealerTeam && trumpCards.length >= 10 && tracker.tricksPlayed < 10) {
-      const tGroups = R.groupByKey(trumpCards, trumpSuit, levelRank);
-      const bossT = tGroups.find(g => isBossComponent(g, hand, tracker, trumpSuit, levelRank) && g.count >= 2);
-      if (bossT) return bossT.cards.slice();
-      const bigSingle = tGroups.find(g => g.count === 1 && isBossComponent(g, hand, tracker, trumpSuit, levelRank));
-      if (bigSingle) return bigSingle.cards.slice();
-      // 吊一张中等主牌
-      const midSingle = tGroups.filter(g => g.count === 1 && g.power < 700).sort((a, b) => b.power - a.power)[0];
-      if (midSingle) return midSingle.cards.slice();
-    }
+    // ---------- 阶段 D：收安全的副牌顶大单张（A 或已成顶大的 K/Q） ----------
+    const bossSideSingle = findBestSideBossLead(sideSuits, byEffSuit, knowledge, trumpSuit, levelRank, hand.length, false);
+    if (bossSideSingle) return bossSideSingle;
 
-    // 4. 出安全的副牌单 A / 顶大单张（对手未缺门）
-    for (const s of sideSuits) {
-      if (isOpponentVoid(seat, s, tracker)) continue;
-      const groups = R.groupByKey(byEffSuit[s], trumpSuit, levelRank);
-      const bossSingle = groups.find(g => g.count === 1 && isBossComponent(g, hand, tracker, trumpSuit, levelRank));
-      if (bossSingle) return bossSingle.cards.slice();
-    }
-
-    // 5. 残局留大主抠底时，先清掉副牌散牌
-    if (sideSuits.length > 0) {
-      // 优先选择非对手缺门、无分的中小对子/三张或小单牌试探
-      const candidates = [];
+    // ---------- 阶段 E：喂队友绝门毙牌（用无分小单张安全送队友毙牌拿权） ----------
+    if (sideSuits.length > 0 && !knowledge.allOpponentsVoidTrump) {
       for (const s of sideSuits) {
-        const oppVoid = isOpponentVoid(seat, s, tracker);
-        const groups = R.groupByKey(byEffSuit[s], trumpSuit, levelRank);
-        for (const g of groups) {
-          let score = 0;
-          if (oppVoid) score -= 25;
-          if (g.count >= 3) score += 14;
-          else if (g.count === 2) score += 10;
-          if (g.cards[0].points > 0) score -= 18; // 尽量不主动送 10/K/5
-          score -= g.power * 0.6;
-          candidates.push({ cards: g.cards.slice(), score });
+        if (knowledge.isPartnerVoidCanRuff(s) && !knowledge.isAnyOpponentVoidCanRuff(s)) {
+          const groups = R.groupByKey(byEffSuit[s], trumpSuit, levelRank);
+          const safeLow = groups
+            .filter(g => g.count === 1 && (g.cards[0].points || 0) === 0)
+            .sort((a, b) => a.power - b.power)[0];
+          if (safeLow) return safeLow.cards.slice();
         }
       }
-      candidates.sort((a, b) => b.score - a.score);
-      if (candidates.length > 0) return candidates[0].cards;
     }
 
-    // 6. 仅剩主牌：先查安全主甩牌（非冲抠底或已是最后一手）
+    // ---------- 阶段 F：副牌多张控场 / 造绝门 / 安全试探 ----------
+    if (sideSuits.length > 0) {
+      const probe = findBestSideProbeLead(sideSuits, byEffSuit, knowledge, trumpSuit, levelRank, isDealerTeam);
+      if (probe) return probe;
+    }
+
+    // ---------- 阶段 G：仅剩主牌的兜底出牌 ----------
     const safeTrumpThrow = checkSafeThrow('trump', trumpCards);
-    if (safeTrumpThrow && (safeTrumpThrow.length === hand.length || !reserveForKoudi)) {
-      return safeTrumpThrow;
-    }
+    if (safeTrumpThrow) return safeTrumpThrow;
 
-    const tGroups = R.groupByKey(trumpCards, trumpSuit, levelRank);
-    if (reserveForKoudi && tGroups.length >= 2) {
-      // 留最大多张主牌到最后冲抠底，先出小主单
-      const asc = tGroups.slice().sort((a, b) => a.power - b.power);
+    // 残局（闲家冲抠底或庄家保底）且还有多组主牌：保留最强组到最后，先出小主
+    if ((needProtectBottom || !isDealerTeam) && inEndgame && tGroups.length >= 2) {
+      const asc = tGroups.slice().sort((a, b) => {
+        const ap = (a.cards[0].points || 0) * 10 + a.power;
+        const bp = (b.cards[0].points || 0) * 10 + b.power;
+        return ap - bp;
+      });
       return asc[0].cards.slice();
     }
 
-    // 默认出最强的组合或中等主牌
+    const bossT = tGroups.find(g => knowledge.isBoss('trump', g.power, g.count));
+    if (bossT) return bossT.cards.slice();
+
     return tGroups[0].cards.slice();
   }
 
-  // 智能后家跟牌决策（含 2v2 顺分、主牌毙牌、昆山三张不拆）
+  // 从副牌中挑选最安全的顶大牌出牌（onlyMulti=true 仅看对/三/四，false 包含顶大单张）
+  function findBestSideBossLead(sideSuits, byEffSuit, knowledge, trumpSuit, levelRank, handLen, onlyMulti) {
+    let best = null;
+    let bestScore = -Infinity;
+
+    for (const s of sideSuits) {
+      if (knowledge.isAnyOpponentVoidCanRuff(s)) continue;
+
+      const remOut = knowledge.remainingOutsideSuit(s);
+      const groups = R.groupByKey(byEffSuit[s], trumpSuit, levelRank);
+      for (const g of groups) {
+        if (onlyMulti && g.count < 2) continue;
+        if (!knowledge.isBoss(s, g.power, g.count)) continue;
+
+        // 场外余张太少且对手还有主时，别拿带大分（如 K 对）去冒险被暗绝毙
+        const pts = R.sumPoints(g.cards);
+        if (!knowledge.allOpponentsVoidTrump && pts >= 10 && remOut < 5 && handLen > 6) continue;
+
+        let score = 40 + g.count * 20 + Math.min(remOut, 20) * 1.1;
+        if (g.count === 1 && g.rank === 'A') score += 6;
+        if (pts > 0 && knowledge.allOpponentsVoidTrump) score += pts * 0.8;
+
+        if (score > bestScore) {
+          bestScore = score;
+          best = g.cards.slice();
+        }
+      }
+    }
+    return best;
+  }
+
+  // 副牌无顶大时的最优试探/造绝门出牌（充分尊重 4 副牌中无分三同张/对子的控场优势）
+  function findBestSideProbeLead(sideSuits, byEffSuit, knowledge, trumpSuit, levelRank, isDealerTeam) {
+    const candidates = [];
+    for (const s of sideSuits) {
+      const oppCanRuff = knowledge.isAnyOpponentVoidCanRuff(s);
+      const partnerCanRuff = knowledge.isPartnerVoidCanRuff(s);
+      const suitLen = byEffSuit[s].length;
+      const groups = R.groupByKey(byEffSuit[s], trumpSuit, levelRank);
+
+      for (const g of groups) {
+        const card = g.cards[0];
+        const pts = (card.points || 0) * g.count;
+        let score = 0;
+
+        if (oppCanRuff) score -= 30;
+        if (partnerCanRuff && !oppCanRuff && pts === 0) score += 16;
+
+        // 4 副牌中，无分三同张/四同张/对子很难被主牌毙（需对应主多张），控场与逼牌价值极高！
+        if (g.count >= 4) score += (pts === 0 ? 22 : 4);
+        else if (g.count === 3) score += (pts === 0 ? 17 : -2);
+        else if (g.count === 2) score += (pts === 0 ? 11 : -8);
+
+        // 造绝门奖励：短门（1~2张）且不送分时，顺手打空造绝门
+        if (suitLen <= 2 && g.count === suitLen && pts === 0 && g.power < 14) {
+          score += 11;
+        }
+
+        // 严防主动送分（10/K/5）
+        if (pts > 0) {
+          score -= pts * (isDealerTeam ? 2.4 : 2.0);
+        }
+
+        score -= g.power * 0.65;
+        candidates.push({ cards: g.cards.slice(), score });
+      }
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates.length > 0 ? candidates[0].cards : null;
+  }
+
+  // ==================== 7. 智能后家跟牌决策 ====================
+
   function chooseFollowPlay(seat, hand, trickPlays, ctx) {
-    const { trumpSuit, levelRank, tracker } = ctx;
+    const { trumpSuit, levelRank, dealerSeat } = ctx;
+    const knowledge = buildLiveKnowledge(seat, hand, trickPlays, ctx);
     const lead = trickPlays[0];
     const leadPat = lead.pattern || R.analyzePattern(lead.cards, trumpSuit, levelRank);
     const leadSuit = leadPat.effSuit;
@@ -541,21 +1082,38 @@
     const leadShape = leadPat.shape;
 
     const curWinner = R.evaluateTrickWinner(trickPlays, trumpSuit, levelRank);
-    const myTeam = C.SEATS[seat].team;
-    const partnerWinning = C.SEATS[curWinner.seat].team === myTeam;
-    const playersAfter = 3 - trickPlays.length;
+    const partnerWinning = C.SEATS[curWinner.seat].team === knowledge.myTeam;
+    const playersAfter = knowledge.afterSeats.length; // 2(二号位) | 1(三号位) | 0(四号位)
     const trickPts = trickPlays.reduce((acc, p) => acc + R.sumPoints(p.cards), 0);
+    const isLastTrick = hand.length === leadCount;
 
-    // 队友是否坐稳（4 号位，或队友出了高主/顶大牌）
-    const partnerSecure = partnerWinning && (
-      playersAfter === 0 ||
-      (curWinner.isRuff && curWinner.powers[0] >= 700) ||
-      (!curWinner.isRuff && curWinner.powers[0] >= 900) ||
-      (leadSuit !== 'trump' && !curWinner.isRuff && curWinner.powers[0] === 14 && !isOpponentVoid(seat, leadSuit, tracker))
-    );
+    // 精确判断队友是否稳赢（仅考察排在我后面的对手！）
+    const afterOppCanRuff = knowledge.afterOpponents.some(s => knowledge.canSeatRuff(s, leadSuit));
+    const afterOppAny = knowledge.afterOpponents.length > 0;
+
+    let partnerSecure = false;
+    if (partnerWinning) {
+      if (!afterOppAny) {
+        // 4 号位，后面无人 -> 100% 稳赢
+        partnerSecure = true;
+      } else if (curWinner.isRuff) {
+        // 队友主牌毙牌：后面对手没缺门、或后面对手无主、或队友的毙牌已绝大 -> 稳赢
+        partnerSecure = !afterOppCanRuff ||
+          knowledge.isBoss('trump', curWinner.powers[0], leadShape[0]);
+      } else {
+        // 队友同门领先：队友牌已绝大，且后面对手不能（或极低概率）毙牌
+        const winnerIsBoss = knowledge.isBoss(leadSuit, curWinner.powers[0], leadShape[0]);
+        if (leadSuit === 'trump') {
+          partnerSecure = winnerIsBoss;
+        } else {
+          const remOut = knowledge.remainingOutsideSuit(leadSuit);
+          partnerSecure = winnerIsBoss && !afterOppCanRuff &&
+            (knowledge.allOpponentsVoidTrump || remOut >= 3);
+        }
+      }
+    }
 
     const handInSuit = hand.filter(c => R.getEffectiveSuit(c, trumpSuit, levelRank) === leadSuit);
-
     let chosen = null;
 
     // ===== 分支 1：手中该花色充足（必须纯跟该花色） =====
@@ -564,53 +1122,100 @@
       const targetPower = curWinner.isRuff ? 99999 : curWinner.powers[0];
 
       if (partnerSecure) {
-        // 队友稳赢 -> 优先顺分（10/K/5）！
-        chosen = buildFollowCandidate(handInSuit, leadCount, req, trumpSuit, levelRank, 'feed', targetPower);
+        // 队友稳赢 -> 安全顺分（绝不顺级牌/王/A）
+        chosen = buildFollowCandidate(handInSuit, leadCount, leadShape, req, trumpSuit, levelRank, 'feed', targetPower, knowledge, false);
       } else if (curWinner.isRuff) {
-        // 已被主牌毙牌，副牌无论怎么跟都赢不了 -> 最小非分牌垫掉
-        chosen = buildFollowCandidate(handInSuit, leadCount, req, trumpSuit, levelRank, 'min', targetPower);
+        // 已被主牌毙牌，副牌无力回天 -> 最小代价垫牌
+        chosen = buildFollowCandidate(handInSuit, leadCount, leadShape, req, trumpSuit, levelRank, 'duck', targetPower, knowledge, false);
       } else {
-        // 尝试赢墩
-        // 若首家出对子、我无纯对子但有三同张：先评估是否值得拆三同张来压
+        // 同花色争墩评估
         const isPairLead = leadShape.length === 1 && leadShape[0] === 2;
-        const canBeatWithSplit = isPairLead && req.q2 === 0 && (trickPts >= 20 || (playersAfter === 0 && trickPts >= 10));
+        const allowSplitTriple = isPairLead && (
+          isLastTrick ||
+          trickPts >= 20 ||
+          (playersAfter === 0 && trickPts >= 10)
+        );
+        const tryReq = (allowSplitTriple && req.q2 === 0) ? { q4: 0, q3: 0, q2: 1 } : req;
 
-        const tryReq = canBeatWithSplit ? { q4: 0, q3: 0, q2: 1 } : req;
-        const beatMode = playersAfter === 0 ? 'beatMin' : 'beatMax';
-        const beatCand = buildFollowCandidate(handInSuit, leadCount, tryReq, trumpSuit, levelRank, beatMode, targetPower);
+        const beatMode = playersAfter === 0 ? 'beatMin' : 'beatBoss';
+        const beatCand = buildFollowCandidate(
+          handInSuit, leadCount, leadShape, tryReq, trumpSuit, levelRank,
+          beatMode, targetPower, knowledge, allowSplitTriple
+        );
         const beatPowers = R.matchStructurePowers(beatCand, leadShape, trumpSuit, levelRank);
-        const canBeat = beatPowers && R.isPowerVectorGreater(beatPowers, curWinner.powers);
+        const canBeat = !!(beatPowers && R.isPowerVectorGreater(beatPowers, curWinner.powers));
 
-        if (canBeat && (!partnerWinning || (trickPts >= 15 && !partnerSecure))) {
-          // 如果 2/3 号位且本墩没分、需要交出大王/级牌，不如留着大牌等有分再抢
-          const spendBigTrump = leadSuit === 'trump' && beatPowers[0] >= 800 && trickPts < 10 && playersAfter > 0 && hand.length > 8;
-          if (spendBigTrump) {
-            chosen = buildFollowCandidate(handInSuit, leadCount, req, trumpSuit, levelRank, 'min', targetPower);
-          } else {
-            chosen = beatCand;
-          }
+        const duckCand = buildFollowCandidate(
+          handInSuit, leadCount, leadShape, req, trumpSuit, levelRank,
+          'duck', targetPower, knowledge, false
+        );
+
+        if (canBeat) {
+          chosen = decideBeatOrDuck({
+            beatCand,
+            duckCand,
+            beatPowers,
+            curWinner,
+            leadSuit,
+            leadShape,
+            partnerWinning,
+            playersAfter,
+            trickPts,
+            isLastTrick,
+            handLen: hand.length,
+            isDealerTeam: C.SEATS[seat].team === C.SEATS[dealerSeat].team,
+            trumpSuit,
+            levelRank,
+            knowledge
+          });
         } else {
-          // 赢不了（或队友暂领先且没必要抢）-> 垫最小非分牌（保留三同张不拆！）
-          chosen = buildFollowCandidate(handInSuit, leadCount, req, trumpSuit, levelRank, 'min', targetPower);
+          chosen = duckCand;
         }
       }
     }
-    // ===== 分支 2：完全缺门（可选择主牌毙牌或垫牌/顺分） =====
+    // ===== 分支 2：完全缺门（评估主牌毙牌 vs 垫牌/顺分） =====
     else if (handInSuit.length === 0) {
       const trumpCards = hand.filter(c => R.isTrump(c, trumpSuit, levelRank));
-      const shouldConsiderRuff = leadSuit !== 'trump' && (!partnerWinning || (!partnerSecure && trickPts >= 20));
 
-      if (shouldConsiderRuff && trumpCards.length >= leadCount) {
-        const ruffCand = findCheapestRuff(trumpCards, leadShape, curWinner, trumpSuit, levelRank);
+      // 若队友已稳赢，绝不超毙队友！仅当队友没稳赢且（对手领先 或 后面对手也缺门可能超毙队友且分多）才考虑毙牌
+      const shouldConsiderRuff = leadSuit !== 'trump' && trumpCards.length >= leadCount && (
+        !partnerWinning ||
+        (!partnerSecure && afterOppCanRuff && trickPts >= 20)
+      );
+
+      if (shouldConsiderRuff) {
+        const wantStrongRuff = playersAfter > 0 && afterOppCanRuff && trickPts >= 15;
+        const ruffCand = findBestRuff(
+          trumpCards, leadShape, curWinner, trumpSuit, levelRank,
+          playersAfter, wantStrongRuff, knowledge
+        );
+
         if (ruffCand) {
           const ruffPower = R.matchStructurePowers(ruffCand, leadShape, trumpSuit, levelRank)[0];
-          const isLastTrick = hand.length === leadCount;
-          // 有分（>=10 分）或 4 号位捡分（>=5 分）或用普通主牌抢牌权，果断毙牌！
-          const worthRuff =
-            isLastTrick ||
-            trickPts >= 10 ||
-            (playersAfter === 0 && trickPts >= 5) ||
-            (ruffPower < 700 && leadCount >= 2);
+          const leaderIsBossSide = !curWinner.isRuff && knowledge.isBoss(leadSuit, curWinner.powers[0], leadShape[0]);
+          const effPts = trickPts * knowledge.pointUrgency;
+
+          let worthRuff = false;
+          if (isLastTrick) {
+            worthRuff = true;
+          } else if (ruffPower < 700) {
+            // 普通主牌毙牌门槛低：有分、4号位捡5分、对手出了顶大副牌（如A，防对家顺10/K！）、或毙多张牌
+            worthRuff =
+              effPts >= 10 ||
+              (playersAfter === 0 && trickPts >= 5) ||
+              (!partnerWinning && leaderIsBossSide && playersAfter > 0) ||
+              (!partnerWinning && leadCount >= 2);
+          } else if (ruffPower === 700) {
+            // 副级牌毙牌：需至少 15 分，或 4 号位 10 分，或毙多张大牌
+            worthRuff = effPts >= 15 || (playersAfter === 0 && effPts >= 10) || (leadCount >= 2 && effPts >= 10);
+          } else if (ruffPower === 800) {
+            // 主级牌毙牌：需至少 20 分，或 4 号位 15 分
+            worthRuff = effPts >= 20 || (playersAfter === 0 && effPts >= 15);
+          } else {
+            // 大小王毙牌：极珍贵，非大墩分（>=25分）或残局不轻动
+            worthRuff = effPts >= 25 || (hand.length <= 10 && effPts >= 15);
+          }
+
           if (worthRuff) {
             chosen = ruffCand;
           }
@@ -618,21 +1223,84 @@
       }
 
       if (!chosen) {
-        chosen = pickDiscardCards(hand, leadCount, trumpSuit, levelRank, partnerSecure);
+        chosen = pickDiscardCards(hand, leadCount, trumpSuit, levelRank, partnerSecure, knowledge);
       }
     }
-    // ===== 分支 3：手中该花色不足（全出该花色 + 补垫） =====
+    // ===== 分支 3：手中该花色不足（全出该花色 + 智能补垫） =====
     else {
       const others = hand.filter(c => R.getEffectiveSuit(c, trumpSuit, levelRank) !== leadSuit);
-      const fillers = pickDiscardCards(others, leadCount - handInSuit.length, trumpSuit, levelRank, partnerSecure);
+      const fillers = pickDiscardCards(others, leadCount - handInSuit.length, trumpSuit, levelRank, partnerSecure, knowledge);
       chosen = handInSuit.concat(fillers);
     }
 
-    // 安全兜底校验：确保 AI 100% 永不出非法牌
+    // 安全兜底校验：确保 100% 合法
     const check = R.validatePlay(chosen, hand, lead, trumpSuit, levelRank);
     if (check.valid) return chosen;
 
     return buildGuaranteedLegalFollow(hand, lead, trumpSuit, levelRank);
+  }
+
+  // 决定在“可以压过”时，究竟是出手压过还是战略忍让（避免送 K/10 给后面 A、避免 0 分瞎交王、支持三号位接队友弱牌）
+  function decideBeatOrDuck(p) {
+    const {
+      beatCand, duckCand, beatPowers, curWinner, leadSuit, leadShape,
+      partnerWinning, playersAfter, trickPts, isLastTrick, handLen,
+      trumpSuit, levelRank, knowledge
+    } = p;
+
+    if (isLastTrick) return beatCand;
+
+    const myPower = beatPowers[0];
+    const myIsBoss = knowledge.isBoss(leadSuit, myPower, leadShape[0]);
+    const myPts = R.sumPoints(beatCand);
+    const effPts = trickPts * knowledge.pointUrgency;
+
+    // 情况 1：3 号位且队友当前暂时领先，但队友并未坐稳（partnerSecure === false）
+    if (partnerWinning) {
+      // 队友出的是弱牌，后面 4 号位对手极易白吃 -> 我有顶大牌就果断接管！
+      if (myIsBoss) {
+        if (leadSuit === 'trump' && myPower >= 800 && effPts < 10 && curWinner.powers[0] >= 700) {
+          return duckCand;
+        }
+        return beatCand;
+      }
+      // 三家出大：队友领副牌弱单（<= 10）且我手里有较大无分牌（Q/J），主动盖高逼 4 号位交大牌！
+      if (leadSuit !== 'trump' && leadShape[0] === 1 && curWinner.powers[0] <= 10 && myPower >= 11 && myPts === 0) {
+        return beatCand;
+      }
+      // 非顶大但本墩有重分（>=15）且队友很弱，加高防线
+      if (effPts >= 15 && leadSuit !== 'trump' && curWinner.powers[0] <= 10 && myPts === 0) {
+        return beatCand;
+      }
+      return duckCand;
+    }
+
+    // 情况 2：对手当前领先
+    // 2.1 4 号位（playersAfter === 0）：能赢就尽量赢，除非 0 分且要浪费大王/小王
+    if (playersAfter === 0) {
+      if (leadSuit === 'trump' && myPower >= 900 && effPts === 0 && handLen > 8) {
+        return duckCand;
+      }
+      return beatCand;
+    }
+
+    // 2.2 2 号位或 3 号位（后面还有对手未出）
+    // 防呆 A：副牌单张，自己压牌是一张非顶大的分牌（10/K），且后面对手还有更大牌 -> 别白送 10 分给后面 A！
+    if (leadSuit !== 'trump' && !myIsBoss && myPts >= 10 && effPts < 15) {
+      return duckCand;
+    }
+
+    // 防呆 B：二家出小原则——2 号位面对对手领出无分小副单（<= 10），若我无顶大牌则不白白交出 Q/J 给 3 号位吃
+    if (playersAfter === 2 && leadSuit !== 'trump' && leadShape[0] === 1 && !myIsBoss && effPts === 0 && curWinner.powers[0] <= 10) {
+      return duckCand;
+    }
+
+    // 防呆 C：主牌 0~5 分墩，不要盲目交出大王/小王/主级牌，留着争大墩或保底/抠底
+    if (leadSuit === 'trump' && myPower >= 800 && effPts < 10 && handLen > 8) {
+      if (leadShape[0] === 1) return duckCand;
+    }
+
+    return beatCand;
   }
 
   // 确定性合法跟牌兜底构造器
@@ -647,7 +1315,7 @@
       return handInSuit.concat(others.slice(0, leadCount - handInSuit.length));
     }
     const req = R.computeFollowRequirements(leadPat.shape, handInSuit, trumpSuit, levelRank);
-    return buildFollowCandidate(handInSuit, leadCount, req, trumpSuit, levelRank, 'min', 0);
+    return buildFollowCandidate(handInSuit, leadCount, leadPat.shape, req, trumpSuit, levelRank, 'duck', 0, null, false);
   }
 
   // 统一入口（同时供电脑出牌与玩家“提示”按钮调用）

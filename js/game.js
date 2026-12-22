@@ -235,7 +235,7 @@
       // 出牌操作按钮
       el.btnHint.addEventListener('click', () => {
         if (this.state.phase !== 'play' || this.state.currentTurn !== 0) return;
-        const suggested = AI.choosePlay(0, this.state.hands[0], this.state.currentTrick, this.getAIContext());
+        const suggested = AI.choosePlay(0, this.state.hands[0], this.state.currentTrick, this.getAIContext(0));
         this.selectedIds.clear();
         for (const c of suggested) this.selectedIds.add(c.id);
         Sound.playSelect(true);
@@ -274,11 +274,13 @@
       return this.state.hands[0].filter(c => this.selectedIds.has(c.id));
     }
 
-    getAIContext() {
+    getAIContext(seat) {
       return {
         trumpSuit: this.state.trumpSuit,
         levelRank: this.state.levelRank,
         dealerSeat: this.state.dealerSeat,
+        defenderScore: this.state.defenderScore,
+        bottomCards: seat === this.state.dealerSeat ? this.state.bottomCards : null,
         tracker: this.state.tracker
       };
     }
@@ -314,7 +316,7 @@
         fn(AI.chooseBuryCards(this.state.hands[0], this.state.trumpSuit, this.state.levelRank));
       } else if (this.state.phase === 'play' && this.state.currentTurn === 0) {
         this.pendingResolve = null;
-        fn(AI.choosePlay(0, this.state.hands[0], this.state.currentTrick, this.getAIContext()));
+        fn(AI.choosePlay(0, this.state.hands[0], this.state.currentTrick, this.getAIContext(0)));
       }
     }
 
@@ -644,7 +646,7 @@
               this.ui.setDockMode('status');
               this.ui.setStatusText('托管中，正在为你智能出牌...', false);
               await this.sleep(C.SPEED_CONFIG[this.speedKey].aiThink, token);
-              chosenCards = AI.choosePlay(0, this.state.hands[0], this.state.currentTrick, this.getAIContext());
+              chosenCards = AI.choosePlay(0, this.state.hands[0], this.state.currentTrick, this.getAIContext(0));
             } else {
               this.ui.setDockMode('play');
               this.refreshHumanActionButtons();
@@ -656,7 +658,7 @@
             this.ui.setDockMode('status');
             this.ui.setStatusText(`等待 ${C.SEATS[seat].name} 出牌...`, false);
             await this.sleep(C.SPEED_CONFIG[this.speedKey].aiThink, token);
-            chosenCards = AI.choosePlay(seat, this.state.hands[seat], this.state.currentTrick, this.getAIContext());
+            chosenCards = AI.choosePlay(seat, this.state.hands[seat], this.state.currentTrick, this.getAIContext(seat));
           }
 
           if (token !== this.roundToken) throw new Error('ROUND_CANCELLED');
