@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>昆山 160 分 · 经典升级扑克</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 顶部信息与控制栏 -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <div class="brand-badge">160</div>
+        <div class="brand-text">
+          <h1>昆山 160 分</h1>
+          <span class="brand-sub">四副牌 · 正统昆山升级</span>
+        </div>
+      </div>
+
+      <div class="hud-center">
+        <div class="hud-pill team-pill team-us" id="hud-team-us">
+          <span class="pill-label">我方级别</span>
+          <strong class="pill-value" id="level-us">5</strong>
+          <span class="dealer-tag hidden" id="dealer-tag-us">庄</span>
+        </div>
+
+        <div class="hud-pill trump-pill" id="hud-trump">
+          <span class="pill-label">主花色 / 级牌</span>
+          <div class="trump-display" id="trump-display">
+            <span class="trump-suit-icon muted">待定</span>
+            <span class="trump-level-rank" id="current-level-rank">打 5</span>
+          </div>
+        </div>
+
+        <div class="hud-pill score-pill">
+          <div class="score-head">
+            <span class="pill-label" id="defender-score-label">闲家抓分</span>
+            <strong class="score-num" id="score-value">0 <small>/ 160</small></strong>
+          </div>
+          <div class="score-bar-track">
+            <div class="score-bar-fill" id="score-bar-fill" style="width: 0%"></div>
+            <div class="score-bar-mark" title="160分上台线"></div>
+          </div>
+        </div>
+
+        <div class="hud-pill team-pill team-them" id="hud-team-them">
+          <span class="pill-label">对方级别</span>
+          <strong class="pill-value" id="level-them">5</strong>
+          <span class="dealer-tag hidden" id="dealer-tag-them">庄</span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button class="icon-btn" id="btn-tracker" title="开关记牌辅助">记牌</button>
+        <button class="icon-btn" id="btn-last-trick" title="查看上一轮出牌" disabled>上一轮</button>
+        <button class="icon-btn" id="btn-speed" title="切换游戏速度">标准</button>
+        <button class="icon-btn" id="btn-auto" title="开启/关闭智能托管">托管</button>
+        <button class="icon-btn" id="btn-sound" title="开关游戏音效">音效 开</button>
+        <button class="icon-btn" id="btn-rules" title="查看昆山160分规则">规则</button>
+        <button class="icon-btn danger-soft" id="btn-reset" title="从5重开并清空当前级别">重打</button>
+      </div>
+    </header>
+
+    <!-- 主牌桌区域 -->
+    <main class="table-stage" id="table-stage">
+      <!-- 记牌器浮层（可选开关） -->
+      <aside class="tracker-panel hidden" id="tracker-panel" aria-label="记牌辅助">
+        <div class="tracker-title">
+          <span>记牌辅助</span>
+          <span class="tracker-remain-pts" id="tracker-remain-pts">余分 400</span>
+        </div>
+        <div class="tracker-grid" id="tracker-grid"></div>
+      </aside>
+
+      <!-- 北家（队友） -->
+      <section class="seat seat-north" data-seat="2">
+        <div class="player-badge" id="badge-2">
+          <div class="avatar avatar-north">芳</div>
+          <div class="player-meta">
+            <div class="player-name-row">
+              <span class="player-name">玉山阿芳</span>
+              <span class="role-chip ally">队友</span>
+              <span class="role-chip dealer hidden" id="seat-dealer-2">庄</span>
+            </div>
+            <div class="player-sub">余牌 <strong id="count-2">0</strong> 张</div>
+          </div>
+        </div>
+        <div class="played-zone played-north" id="played-2"></div>
+        <div class="seat-toast" id="toast-2"></div>
+      </section>
+
+      <!-- 西家（对手） -->
+      <section class="seat seat-west" data-seat="3">
+        <div class="player-badge" id="badge-3">
+          <div class="avatar avatar-west">沈</div>
+          <div class="player-meta">
+            <div class="player-name-row">
+              <span class="player-name">巴城老沈</span>
+              <span class="role-chip dealer hidden" id="seat-dealer-3">庄</span>
+            </div>
+            <div class="player-sub">余牌 <strong id="count-3">0</strong> 张</div>
+          </div>
+        </div>
+        <div class="played-zone played-west" id="played-3"></div>
+        <div class="seat-toast" id="toast-3"></div>
+      </section>
+
+      <!-- 牌桌中央状态、底牌与亮主区 -->
+      <section class="center-arena" id="center-arena">
+        <div class="table-emblem">
+          <span class="emblem-title">昆山 160 分</span>
+          <span class="emblem-sub" id="table-round-info">第 1 局 · 通关 0 次</span>
+        </div>
+
+        <div class="center-banner hidden" id="center-banner"></div>
+
+        <!-- 桌面分牌提示 -->
+        <div class="trick-points-badge hidden" id="trick-points-badge">
+          本墩分值 <strong id="trick-points-num">0</strong>
+        </div>
+
+        <!-- 底牌堆栈（发牌/扣底展示） -->
+        <div class="bottom-pile hidden" id="bottom-pile">
+          <div class="bottom-pile-cards" id="bottom-pile-cards"></div>
+          <div class="bottom-pile-label" id="bottom-pile-label">底牌 8 张</div>
+        </div>
+
+        <!-- 玩家南家出牌区 -->
+        <div class="played-zone played-south" id="played-0"></div>
+        <div class="seat-toast south-toast" id="toast-0"></div>
+      </section>
+
+      <!-- 东家（对手） -->
+      <section class="seat seat-east" data-seat="1">
+        <div class="player-badge" id="badge-1">
+          <div class="avatar avatar-east">陈</div>
+          <div class="player-meta">
+            <div class="player-name-row">
+              <span class="player-name">周市老陈</span>
+              <span class="role-chip dealer hidden" id="seat-dealer-1">庄</span>
+            </div>
+            <div class="player-sub">余牌 <strong id="count-1">0</strong> 张</div>
+          </div>
+        </div>
+        <div class="played-zone played-east" id="played-1"></div>
+        <div class="seat-toast" id="toast-1"></div>
+      </section>
+    </main>
+
+    <!-- 底部玩家交互区：智能提示栏 + 操作按钮 + 双行手牌架 -->
+    <footer class="player-dock" id="player-dock">
+      <div class="dock-toolbar">
+        <div class="player-self-info">
+          <div class="player-badge self-badge" id="badge-0">
+            <div class="avatar avatar-south">我</div>
+            <div class="player-meta">
+              <div class="player-name-row">
+                <span class="player-name">你</span>
+                <span class="role-chip dealer hidden" id="seat-dealer-0">庄家</span>
+                <span class="role-chip auto hidden" id="seat-auto-0">托管中</span>
+              </div>
+              <div class="player-sub">手牌 <strong id="count-0">0</strong> 张 · 已选 <strong id="selected-count">0</strong> 张</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 亮主/反主浮条 -->
+        <div class="declare-bar hidden" id="declare-bar">
+          <span class="declare-label" id="declare-label">可亮主 / 反主：</span>
+          <div class="declare-buttons" id="declare-buttons"></div>
+          <button class="action-btn secondary small" id="btn-declare-pass">不亮</button>
+        </div>
+
+        <!-- 扣底操作条 -->
+        <div class="bury-bar hidden" id="bury-bar">
+          <span class="bury-hint" id="bury-hint">请选择 8 张牌扣底（已选 0 / 8）</span>
+          <button class="action-btn secondary" id="btn-bury-suggest">推荐扣底</button>
+          <button class="action-btn secondary" id="btn-bury-clear">重选</button>
+          <button class="action-btn primary" id="btn-bury-confirm" disabled>确认扣底</button>
+        </div>
+
+        <!-- 出牌智能操作条 -->
+        <div class="play-bar hidden" id="play-bar">
+          <div class="validation-chip" id="validation-chip">请选择要出的牌</div>
+          <div class="play-bar-buttons">
+            <button class="action-btn secondary" id="btn-hint">提示</button>
+            <button class="action-btn secondary" id="btn-clear-sel">重选</button>
+            <button class="action-btn primary" id="btn-play" disabled>出牌</button>
+          </div>
+        </div>
+
+        <!-- 开局/等待状态提示 -->
+        <div class="status-bar" id="status-bar">
+          <span id="status-text">准备发牌...</span>
+          <button class="action-btn primary hidden" id="btn-start-game">开始游戏</button>
+        </div>
+      </div>
+
+      <!-- 双行舒适手牌区（支持点击与按住拖拽滑选） -->
+      <div class="hand-tray" id="hand-tray">
+        <div class="hand-row hand-row-top" id="hand-row-top">
+          <span class="row-tag" id="row-tag-top">主牌</span>
+          <div class="hand-cards" id="hand-cards-top"></div>
+        </div>
+        <div class="hand-row hand-row-bottom" id="hand-row-bottom">
+          <span class="row-tag" id="row-tag-bottom">副牌</span>
+          <div class="hand-cards" id="hand-cards-bottom"></div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 结算弹窗 -->
+  <div class="modal-backdrop hidden" id="modal-settlement">
+    <div class="modal-card settlement-card">
+      <div class="modal-header">
+        <h2 id="settle-title">本局结算</h2>
+        <span class="settle-badge" id="settle-badge">庄家胜</span>
+      </div>
+      <div class="modal-body">
+        <div class="settle-summary-grid" id="settle-summary-grid"></div>
+        <div class="settle-bottom-section">
+          <div class="settle-section-title">
+            <span>本局底牌（8 张）</span>
+            <span class="settle-bottom-note" id="settle-bottom-note"></span>
+          </div>
+          <div class="settle-bottom-cards" id="settle-bottom-cards"></div>
+        </div>
+        <div class="settle-career" id="settle-career"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="action-btn primary large" id="btn-next-round">继续下一局</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 上一轮回看弹窗 -->
+  <div class="modal-backdrop hidden" id="modal-last-trick">
+    <div class="modal-card last-trick-card">
+      <div class="modal-header">
+        <h2>上一轮出牌回顾</h2>
+        <button class="modal-close" id="close-last-trick">&times;</button>
+      </div>
+      <div class="modal-body" id="last-trick-body"></div>
+    </div>
+  </div>
+
+  <!-- 规则说明弹窗 -->
+  <div class="modal-backdrop hidden" id="modal-rules">
+    <div class="modal-card rules-card">
+      <div class="modal-header">
+        <h2>正统昆山 160 分规则</h2>
+        <button class="modal-close" id="close-rules">&times;</button>
+      </div>
+      <div class="modal-body rules-body">
+        <ul>
+          <li><strong>牌具与队伍</strong>：4 副牌去掉所有 2、3、4 共 168 张。南（你）与北（队友）一队，东与西一队，每人 40 张牌，底牌 8 张。</li>
+          <li><strong>级牌与大小</strong>：从 5 打到 A，打过 A 计一次通关并回 5 继续无限畅玩。主牌从大到小：大王 &gt; 小王 &gt; 主级牌 &gt; 副级牌 &gt; 主花色 A-5；副牌 A-5；同大小先出为大。</li>
+          <li><strong>亮主与反主</strong>：用当前级牌亮主/反主（单 &lt; 对 &lt; 三 &lt; 四），不可用王亮主、不打无主；可续牌加固，不可反自己。</li>
+          <li><strong>牌型与昆山特色</strong>：支持单牌、对子、三同张、四同张、同花色甩牌（无拖拉机）。跟牌须优先跟同花色同牌型；<strong>打对子时，手中三同张可以不拆</strong>（有纯对子仍须优先跟对）。</li>
+          <li><strong>甩牌规则</strong>：同花色甩牌须保证各组件均不被其他三家同花色更大同张牌压制，否则收回并强制打出最小组件。</li>
+          <li><strong>分牌与抠底</strong>：5、10、K 为分牌（共 400 分）。末轮抓分方赢墩即抠底，底牌分按赢墩最大同张牌型翻倍（单×2 / 对×4 / 三×8 / 四×16）。</li>
+          <li><strong>升级标准</strong>：闲家 0 分（大光）庄升 3 级；5-75 分（小光）庄升 2 级；80-155 分庄升 1 级；满 160 分闲家上台坐庄，240 分起每多 80 分再升 1 级。</li>
+        </ul>
+      </div>
+      <div class="modal-footer">
+        <button class="action-btn primary" id="btn-rules-ok">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 经典顺序脚本加载，双击 file:// 直接打开零 CORS 问题 -->
+  <script defer src="js/constants.js"></script>
+  <script defer src="js/cardRenderer.js"></script>
+  <script defer src="js/rules.js"></script>
+  <script defer src="js/sound.js"></script>
+  <script defer src="js/ai.js"></script>
+  <script defer src="js/ui.js"></script>
+  <script defer src="js/game.js"></script>
+</body>
+</html>
