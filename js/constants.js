@@ -38,10 +38,10 @@
 
   // 座位定义：0 南(玩家), 1 东(对手), 2 北(队友), 3 西(对手) — 逆时针 0 -> 1 -> 2 -> 3
   const SEATS = [
-    { id: 0, key: 'south', name: '你',       title: '南家', team: 0, isHuman: true  },
-    { id: 1, key: 'east',  name: '周市老陈', title: '东家', team: 1, isHuman: false },
-    { id: 2, key: 'north', name: '玉山阿芳', title: '北家(队友)', team: 0, isHuman: false },
-    { id: 3, key: 'west',  name: '巴城老沈', title: '西家', team: 1, isHuman: false }
+    { id: 0, key: 'south', name: '你',       avatar: '我', title: '南家', team: 0, isHuman: true  },
+    { id: 1, key: 'east',  name: '周市老陈', avatar: '陈', title: '东家', team: 1, isHuman: false },
+    { id: 2, key: 'north', name: '玉山阿芳', avatar: '芳', title: '北家(队友)', team: 0, isHuman: false },
+    { id: 3, key: 'west',  name: '巴城老沈', avatar: '沈', title: '西家', team: 1, isHuman: false }
   ];
 
   // 速度档位（毫秒）

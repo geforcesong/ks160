@@ -157,6 +157,19 @@
         `第 ${state.roundNumber} 局 · 我方通关 ${state.career.usClears} 次`;
     }
 
+    // 将当前座位昵称同步到牌桌上的玩家名牌与头像字
+    applyPlayers() {
+      [1, 2, 3].forEach((seat) => {
+        const badge = this.badges[seat];
+        if (!badge) return;
+        const nameEl = badge.querySelector('.player-name');
+        const avatarEl = badge.querySelector('.avatar');
+        const info = C.SEATS[seat];
+        if (nameEl) nameEl.textContent = info.name;
+        if (avatarEl) avatarEl.textContent = info.avatar || info.name.slice(-1);
+      });
+    }
+
     updateCardCounts(hands, selectedSize) {
       for (let i = 0; i < 4; i++) {
         this.counts[i].textContent = String(hands[i].length);

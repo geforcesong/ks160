@@ -14,11 +14,23 @@
       this.roundToken = 0;
 
       // 持久化状态（支持无限连打、刷新后继续当前级别与战绩）
-      this.saveData = this.loadSave();
+      const loaded = this.loadSave();
+      this.saveData = loaded.data;
       this.speedKey = this.saveData.speedKey || 'normal';
       this.soundEnabled = this.saveData.soundEnabled !== false;
       this.trackerVisible = !!this.saveData.trackerVisible;
       this.autoPlay = false;
+
+      // 全新开局随机换一套牌搭子昵称；已有存档（含旧版无昵称存档）保持原班人马
+      if (loaded.isNew) {
+        const avoid = [1, 2, 3].map(i => C.SEATS[i].name);
+        this.saveData.players = this.rollPlayers(avoid);
+      } else {
+        const roster = this.saveData.players || KS160.Players.getDefaults();
+        this.saveData.players = roster;
+        KS160.Players.apply(roster);
+      }
+      this.ui.applyPlayers();
 
       Sound.setEnabled(this.soundEnabled);
 
@@ -42,6 +54,8 @@
         tracker: AI.createTracker(),
         career: Object.assign({}, this.saveData.career)
       };
+
+      if (loaded.isNew) this.persistSave();
 
       this.selectedIds = new Set();
       this.pendingResolve = null;
@@ -68,30 +82,44 @@
         speedKey: 'normal',
         soundEnabled: true,
         trackerVisible: false,
+        players: null,
         career: { rounds: 0, usWins: 0, usClears: 0, themClears: 0 }
       };
       try {
         const raw = global.localStorage.getItem(C.STORAGE_KEY);
-        if (!raw) return defaults;
+        if (!raw) return { data: defaults, isNew: true };
         const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return { data: defaults, isNew: true };
         return {
-          roundNumber: Math.max(1, Number(parsed.roundNumber) || 1),
-          teamLevels: Array.isArray(parsed.teamLevels) && parsed.teamLevels.length === 2
-            ? [
-                Math.min(C.LEVEL_ORDER.length - 1, Math.max(0, Number(parsed.teamLevels[0]) || 0)),
-                Math.min(C.LEVEL_ORDER.length - 1, Math.max(0, Number(parsed.teamLevels[1]) || 0))
-              ]
-            : [0, 0],
-          dealerSeat: typeof parsed.dealerSeat === 'number' && parsed.dealerSeat >= -1 && parsed.dealerSeat <= 3
-            ? parsed.dealerSeat : -1,
-          speedKey: C.SPEED_CONFIG[parsed.speedKey] ? parsed.speedKey : 'normal',
-          soundEnabled: parsed.soundEnabled !== false,
-          trackerVisible: !!parsed.trackerVisible,
-          career: Object.assign({ rounds: 0, usWins: 0, usClears: 0, themClears: 0 }, parsed.career || {})
+          isNew: false,
+          data: {
+            roundNumber: Math.max(1, Number(parsed.roundNumber) || 1),
+            teamLevels: Array.isArray(parsed.teamLevels) && parsed.teamLevels.length === 2
+              ? [
+                  Math.min(C.LEVEL_ORDER.length - 1, Math.max(0, Number(parsed.teamLevels[0]) || 0)),
+                  Math.min(C.LEVEL_ORDER.length - 1, Math.max(0, Number(parsed.teamLevels[1]) || 0))
+                ]
+              : [0, 0],
+            dealerSeat: typeof parsed.dealerSeat === 'number' && parsed.dealerSeat >= -1 && parsed.dealerSeat <= 3
+              ? parsed.dealerSeat : -1,
+            speedKey: C.SPEED_CONFIG[parsed.speedKey] ? parsed.speedKey : 'normal',
+            soundEnabled: parsed.soundEnabled !== false,
+            trackerVisible: !!parsed.trackerVisible,
+            players: KS160.Players.normalize(parsed.players),
+            career: Object.assign({ rounds: 0, usWins: 0, usClears: 0, themClears: 0 }, parsed.career || {})
+          }
         };
       } catch (e) {
-        return defaults;
+        return { data: defaults, isNew: true };
       }
+    }
+
+    // 重新抽取牌搭子昵称并同步到座位与界面
+    rollPlayers(avoidNames) {
+      const current = avoidNames || [1, 2, 3].map(i => C.SEATS[i].name);
+      const roster = KS160.Players.generate(current);
+      KS160.Players.apply(roster);
+      return roster;
     }
 
     persistSave() {
@@ -103,6 +131,7 @@
           speedKey: this.speedKey,
           soundEnabled: this.soundEnabled,
           trackerVisible: this.trackerVisible,
+          players: this.saveData.players,
           career: this.state.career
         };
         global.localStorage.setItem(C.STORAGE_KEY, JSON.stringify(payload));
@@ -196,6 +225,9 @@
         this.state.isFirstRoundGrabDealer = true;
         this.state.roundNumber = 1;
         this.autoPlay = false;
+        // 重打视为重新开局，换一套牌搭子
+        this.saveData.players = this.rollPlayers();
+        this.ui.applyPlayers();
         this.syncToolbarPrefs();
         this.persistSave();
         this.ui.hideSettlementModal();
