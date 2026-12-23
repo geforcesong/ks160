@@ -32,6 +32,7 @@
         levelRank: '5',
         trumpSuit: null,
         declaration: null, // { seat, suit, count, cards }
+        humanDeclinedDeclare: false, // 发牌中玩家明确选择“不亮主”
         hands: [[], [], [], []],
         bottomCards: [],
         defenderScore: 0,
@@ -335,6 +336,7 @@
       this.state.levelRank = levelRank;
       this.state.trumpSuit = null;
       this.state.declaration = null;
+      this.state.humanDeclinedDeclare = false;
       this.state.hands = [[], [], [], []];
       this.state.bottomCards = [];
       this.state.defenderScore = 0;
@@ -345,10 +347,13 @@
 
       this.ui.el.btnLastTrick.disabled = true;
       this.ui.clearPlayedZones();
+      this.ui.clearDealFx();
       this.ui.setActiveSeat(-1);
       this.ui.updateTopHUD(this.state);
-      this.ui.renderBottomPile(C.BOTTOM_SIZE, '底牌 8 张');
+      this.ui.renderBottomPile(0);
       this.ui.setDockMode('status');
+      this.ui.updateCardCounts(this.state.hands, 0);
+      this.ui.renderHumanHand(this.state.hands[0], this.selectedIds, this.state);
       this.ui.setStatusText(`第 ${this.state.roundNumber} 局发牌中（本局打 ${levelRank}）...`, false);
       this.ui.showCenterBanner(`第 ${this.state.roundNumber} 局 · 本局打 ${levelRank}`, 1500);
 
@@ -363,27 +368,38 @@
       }
     }
 
-    // 1. 发牌阶段（同步支持实时亮主 / 反主 / 加固）
+    // 1. 发牌阶段（逐轮发牌动画，同步支持实时亮主 / 反主 / 不亮主）
     async runDealingPhase(token) {
       const deck = R.shuffleDeck(R.createDeck());
       const dealPool = deck.slice(0, C.HAND_SIZE * 4);
       this.state.bottomCards = deck.slice(C.HAND_SIZE * 4);
+      const totalDeal = C.HAND_SIZE * 4;
 
       const startSeat = this.state.dealerSeat >= 0 ? this.state.dealerSeat : Math.floor(Math.random() * 4);
       let idx = 0;
 
+      // 展示中央牌堆，稍作停顿让玩家看清发牌开始
+      this.ui.showDealPile(totalDeal);
+      this.ui.setActiveSeat(startSeat);
+      await this.sleep(220, token);
+
       for (let round = 0; round < C.HAND_SIZE; round++) {
+        const speed = C.SPEED_CONFIG[this.speedKey];
+        const roundStartSeat = (startSeat + round) % 4; // 发牌起始家每轮轮转，更接近真实发牌
+
         for (let step = 0; step < 4; step++) {
-          const seat = (startSeat + step) % 4;
+          const seat = (roundStartSeat + step) % 4;
           this.state.hands[seat].push(dealPool[idx++]);
+          // 依次飞出牌背到对应座位
+          this.ui.animateDealCard(seat, speed.dealStep);
         }
 
-        // 每 4 张（每人加 1 张）刷新一次手牌并播放清脆发牌音
         if (round % 2 === 0) Sound.playDeal();
+        this.ui.updateDealPile(totalDeal - (round + 1) * 4);
         this.ui.updateCardCounts(this.state.hands, 0);
         this.ui.renderHumanHand(this.state.hands[0], this.selectedIds, this.state);
 
-        // 实时检查人类玩家是否可亮主/反主
+        // 实时检查人类玩家是否可亮主/反主/加固，或选择不亮主
         this.refreshLiveDeclareBarDuringDeal();
 
         // 电脑在发牌中后段智能评估亮主/反主
@@ -405,19 +421,32 @@
           }
         }
 
-        const speed = C.SPEED_CONFIG[this.speedKey];
         await this.sleep(speed.dealStep, token);
       }
+
+      // 发牌结束：收起中央牌堆，亮出 8 张底牌牌背
+      this.ui.hideDealPile();
+      this.ui.setActiveSeat(-1);
+      this.ui.renderBottomPile(C.BOTTOM_SIZE, '底牌 8 张');
 
       // 全部 40 张发完，整理手牌
       for (let s = 0; s < 4; s++) {
         this.state.hands[s] = R.sortHand(this.state.hands[s], this.state.trumpSuit, this.state.levelRank);
       }
+      this.ui.updateCardCounts(this.state.hands, 0);
       this.ui.renderHumanHand(this.state.hands[0], this.selectedIds, this.state);
     }
 
     refreshLiveDeclareBarDuringDeal() {
       if (this.state.phase !== 'dealing') return;
+
+      // 玩家已明确选择“不亮主”：本次发牌期间不再打扰
+      if (this.state.humanDeclinedDeclare) {
+        this.ui.setDockMode('status');
+        this.ui.setStatusText(`发牌中（本局打 ${this.state.levelRank}）· 你已选择不亮主`, false);
+        return;
+      }
+
       const opts = R.getAvailableDeclarations(
         this.state.hands[0],
         this.state.levelRank,
@@ -425,17 +454,27 @@
         0
       );
       if (opts.length > 0 && !this.autoPlay) {
+        const hasDecl = !!this.state.declaration;
+        const label = hasDecl
+          ? `发牌中 · 可反主 / 加固：`
+          : `发牌中 · 可亮主（也可选择不亮主）：`;
+        const passText = '不亮主';
+        const sig = `${label}|${passText}|${opts.map(o => `${o.actionType}:${o.suit}:${o.count}`).join(',')}`;
         this.ui.setDockMode('declare');
-        this.ui.renderDeclareOptions(opts, '发牌中可随时亮主/反主：', '稍后再看', (pick) => {
+        this.ui.renderDeclareOptions(opts, label, passText, (pick) => {
           this.applyDeclaration(0, pick);
           this.refreshLiveDeclareBarDuringDeal();
-        });
+        }, sig);
         this.ui.el.btnDeclarePass.onclick = () => {
+          this.state.humanDeclinedDeclare = true;
+          Sound.playSelect(false);
+          this.ui.showSeatToast(0, '你选择不亮主', false, 1600);
           this.ui.setDockMode('status');
-          this.ui.setStatusText(`发牌中（本局打 ${this.state.levelRank}）...`, false);
+          this.ui.setStatusText(`发牌中（本局打 ${this.state.levelRank}）· 你已选择不亮主`, false);
         };
       } else {
         this.ui.setDockMode('status');
+        this.ui.setStatusText(`发牌中（本局打 ${this.state.levelRank}）...`, false);
       }
     }
 
@@ -471,6 +510,8 @@
     // 2. 发牌后最终亮主/反主确认阶段
     async runDeclareConfirmPhase(token) {
       this.state.phase = 'declareWait';
+      this.ui.setDockMode('status');
+      this.ui.setStatusText('发牌结束，正在确认主花色...', false);
 
       // 先让电脑做一次发完牌后的完整评估
       for (const aiSeat of [1, 2, 3]) {
@@ -487,7 +528,7 @@
         }
       }
 
-      // 若人类玩家此时还可以亮主 / 反主 / 加固，给玩家明确选择窗口
+      // 若人类玩家此时还可以亮主 / 反主 / 加固，且尚未选择“不亮主”，给玩家明确选择窗口
       const humanOpts = R.getAvailableDeclarations(
         this.state.hands[0],
         this.state.levelRank,
@@ -495,7 +536,7 @@
         0
       );
 
-      if (humanOpts.length > 0 && !this.autoPlay) {
+      if (humanOpts.length > 0 && !this.autoPlay && !this.state.humanDeclinedDeclare) {
         const hasDecl = !!this.state.declaration;
         const promptLabel = hasDecl
           ? `当前主花色为 ${C.SUIT_META[this.state.trumpSuit].name}，是否反主/加固？`
@@ -504,11 +545,14 @@
         this.ui.setDockMode('declare');
         const picked = await new Promise((resolve) => {
           this.pendingResolve = resolve;
-          this.ui.renderDeclareOptions(humanOpts, promptLabel, hasDecl ? '不反，开始扣底' : '不亮，翻底定主', (opt) => {
+          const passText = hasDecl ? '不反，开始扣底' : '不亮，翻底定主';
+          const sig = `confirm|${promptLabel}|${passText}|${humanOpts.map(o => `${o.actionType}:${o.suit}:${o.count}`).join(',')}`;
+          this.ui.renderDeclareOptions(humanOpts, promptLabel, passText, (opt) => {
             this.pendingResolve = null;
             resolve(opt);
-          });
+          }, sig);
           this.ui.el.btnDeclarePass.onclick = () => {
+            this.state.humanDeclinedDeclare = true;
             this.pendingResolve = null;
             resolve(null);
           };

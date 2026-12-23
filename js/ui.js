@@ -23,6 +23,11 @@
         centerBanner: document.getElementById('center-banner'),
         trickPointsBadge: document.getElementById('trick-points-badge'),
         trickPointsNum: document.getElementById('trick-points-num'),
+        dealPile: document.getElementById('deal-pile'),
+        dealPileStack: document.getElementById('deal-pile-stack'),
+        dealPileLabel: document.getElementById('deal-pile-label'),
+        dealFxLayer: document.getElementById('deal-fx-layer'),
+
         bottomPile: document.getElementById('bottom-pile'),
         bottomPileCards: document.getElementById('bottom-pile-cards'),
         bottomPileLabel: document.getElementById('bottom-pile-label'),
@@ -209,6 +214,97 @@
       }
     }
 
+    // ==================== 发牌流程视觉 ====================
+    showDealPile(totalCount) {
+      if (!this.el.dealPile) return;
+      this.el.dealPile.classList.remove('hidden');
+      this.el.dealPileStack.innerHTML = '';
+      // 叠放 4 张牌背营造牌堆厚度
+      for (let i = 0; i < 4; i++) {
+        const cardEl = CR.createCardElement(null, { back: true });
+        cardEl.style.transform = `translate(${i * 2}px, ${-i * 2}px)`;
+        cardEl.style.zIndex = String(i);
+        this.el.dealPileStack.appendChild(cardEl);
+      }
+      this.updateDealPile(totalCount);
+    }
+
+    updateDealPile(remaining) {
+      if (!this.el.dealPileLabel) return;
+      const left = Math.max(0, remaining);
+      this.el.dealPileLabel.textContent = left > 0
+        ? `发牌中 · 余 ${left} 张`
+        : '发牌完毕';
+      const stack = this.el.dealPileStack;
+      if (stack) {
+        const ratio = left / Math.max(1, C.HAND_SIZE * 4);
+        stack.style.transform = `scale(${0.82 + ratio * 0.18})`;
+      }
+    }
+
+    hideDealPile() {
+      if (!this.el.dealPile) return;
+      this.el.dealPile.classList.add('hidden');
+      this.el.dealPileStack.innerHTML = '';
+    }
+
+    clearDealFx() {
+      if (this.el.dealFxLayer) this.el.dealFxLayer.innerHTML = '';
+    }
+
+    getDealTargetPoint(seat) {
+      const targetEl = seat === 0
+        ? document.getElementById('hand-tray')
+        : this.badges[seat];
+      if (!targetEl) return { x: global.innerWidth / 2, y: global.innerHeight / 2 };
+      const r = targetEl.getBoundingClientRect();
+      if (seat === 0) {
+        return { x: r.left + r.width * 0.55, y: r.top + Math.min(r.height * 0.36, 64) };
+      }
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }
+
+    animateDealCard(seat, delayMs) {
+      const layer = this.el.dealFxLayer;
+      const stack = this.el.dealPileStack;
+      if (!layer || !stack || stack.children.length === 0) return;
+
+      const startRect = stack.getBoundingClientRect();
+      const sx = startRect.left + startRect.width / 2;
+      const sy = startRect.top + startRect.height / 2;
+      const target = this.getDealTargetPoint(seat);
+
+      const fly = CR.createCardElement(null, { back: true });
+      fly.classList.add('deal-fly');
+      fly.style.left = `${sx - 23}px`;
+      fly.style.top = `${sy - 32}px`;
+      layer.appendChild(fly);
+
+      const dx = target.x - sx;
+      const dy = target.y - sy;
+      const rot = (seat === 1 ? 10 : seat === 3 ? -10 : (Math.random() * 8 - 4));
+      const dur = Math.max(180, Math.min(420, (delayMs || 60) * 4.2));
+
+      fly.style.transitionDuration = `${dur}ms`;
+      // 强制读取布局后触发飞牌过渡
+      void fly.offsetWidth;
+      fly.style.transform = `translate(${dx}px, ${dy}px) rotate(${rot}deg) scale(0.72)`;
+      fly.style.opacity = '0.12';
+
+      setTimeout(() => {
+        if (fly.parentNode) fly.parentNode.removeChild(fly);
+      }, dur + 60);
+
+      // 目标座位轻脉冲反馈
+      const badge = this.badges[seat];
+      if (badge) {
+        badge.classList.remove('deal-receive');
+        void badge.offsetWidth;
+        badge.classList.add('deal-receive');
+        setTimeout(() => badge.classList.remove('deal-receive'), 280);
+      }
+    }
+
     renderBottomPile(count, label) {
       if (count <= 0) {
         this.el.bottomPile.classList.add('hidden');
@@ -362,6 +458,7 @@
       this.el.declareBar.classList.toggle('hidden', mode !== 'declare');
       this.el.buryBar.classList.toggle('hidden', mode !== 'bury');
       this.el.playBar.classList.toggle('hidden', mode !== 'play');
+      if (mode !== 'declare') this._declareSig = '';
     }
 
     setStatusText(text, showStartBtn) {
@@ -369,8 +466,10 @@
       this.el.btnStartGame.classList.toggle('hidden', !showStartBtn);
     }
 
-    // 更新亮主/反主按钮条
-    renderDeclareOptions(options, label, passText, onPick) {
+    // 更新亮主/反主按钮条（signature 相同时不重建 DOM，避免发牌过程中点击被刷新打断）
+    renderDeclareOptions(options, label, passText, onPick, signature) {
+      if (signature && signature === this._declareSig) return;
+      this._declareSig = signature || '';
       this.el.declareLabel.textContent = label || '可亮主 / 反主：';
       this.el.btnDeclarePass.textContent = passText || '不亮';
       this.el.declareButtons.innerHTML = '';

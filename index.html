@@ -120,6 +120,12 @@
           本墩分值 <strong id="trick-points-num">0</strong>
         </div>
 
+        <!-- 发牌牌堆（发牌阶段逐张发向四家） -->
+        <div class="deal-pile hidden" id="deal-pile" aria-live="polite">
+          <div class="deal-pile-stack" id="deal-pile-stack"></div>
+          <div class="deal-pile-label" id="deal-pile-label">发牌中 · 余 168 张</div>
+        </div>
+
         <!-- 底牌堆栈（发牌/扣底展示） -->
         <div class="bottom-pile hidden" id="bottom-pile">
           <div class="bottom-pile-cards" id="bottom-pile-cards"></div>
@@ -211,6 +217,9 @@
     </footer>
   </div>
 
+  <!-- 发牌飞牌动画层 -->
+  <div class="deal-fx-layer" id="deal-fx-layer" aria-hidden="true"></div>
+
   <!-- 结算弹窗 -->
   <div class="modal-backdrop hidden" id="modal-settlement">
     <div class="modal-card settlement-card">
@@ -257,7 +266,7 @@
         <ul>
           <li><strong>牌具与队伍</strong>：4 副牌去掉所有 2、3、4 共 168 张。南（你）与北（队友）一队，东与西一队，每人 40 张牌，底牌 8 张。</li>
           <li><strong>级牌与大小</strong>：从 5 打到 A，打过 A 计一次通关并回 5 继续无限畅玩。主牌从大到小：大王 &gt; 小王 &gt; 主级牌 &gt; 副级牌 &gt; 主花色 A-5；副牌 A-5；同大小先出为大。</li>
-          <li><strong>亮主与反主</strong>：用当前级牌亮主/反主（单 &lt; 对 &lt; 三 &lt; 四），不可用王亮主、不打无主；可续牌加固，不可反自己。</li>
+          <li><strong>亮主与反主</strong>：发牌过程中可随时亮主或选择“不亮主”；用当前级牌亮主/反主（单 &lt; 对 &lt; 三 &lt; 四），不可用王亮主、不打无主；可续牌加固，不可反自己。</li>
           <li><strong>牌型与昆山特色</strong>：支持单牌、对子、三同张、四同张、同花色甩牌（无拖拉机）。跟牌须优先跟同花色同牌型；<strong>打对子时，手中三同张可以不拆</strong>（有纯对子仍须优先跟对）。</li>
           <li><strong>甩牌规则</strong>：同花色甩牌须保证各组件均不被其他三家同花色更大同张牌压制，否则收回并强制打出最小组件。</li>
           <li><strong>分牌与抠底</strong>：5、10、K 为分牌（共 400 分）。末轮抓分方赢墩即抠底，底牌分按赢墩最大同张牌型翻倍（单×2 / 对×4 / 三×8 / 四×16）。</li>

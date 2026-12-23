@@ -623,6 +623,82 @@ html, body {
   z-index: 10;
 }
 
+/* 发牌阶段中央牌堆 */
+.deal-pile {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  z-index: 12;
+  pointer-events: none;
+}
+
+.deal-pile-stack {
+  position: relative;
+  width: 56px;
+  height: 80px;
+}
+
+.deal-pile-stack .poker-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 56px;
+  height: 80px;
+  pointer-events: none;
+  box-shadow: -1px 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+.deal-pile-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--gold-bright);
+  background: rgba(0, 0, 0, 0.5);
+  border: 1px solid rgba(229, 193, 113, 0.36);
+  padding: 3px 12px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+
+/* 发牌飞行牌层 */
+.deal-fx-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.deal-fx-layer .deal-fly {
+  position: fixed;
+  width: 46px;
+  height: 65px;
+  border-radius: 7px;
+  pointer-events: none;
+  cursor: default;
+  will-change: transform, opacity;
+  transition-property: transform, opacity;
+  transition-timing-function: cubic-bezier(0.22, 0.75, 0.35, 1), ease;
+  transition-duration: 0.34s;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35);
+}
+
+/* 发牌到座位的轻微脉冲反馈 */
+.player-badge.deal-receive,
+.seat-receive .player-sub strong {
+  animation: dealPulse 0.26s ease;
+}
+
+@keyframes dealPulse {
+  0%   { transform: scale(1); box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28); }
+  45%  { transform: scale(1.045); box-shadow: 0 0 0 2px rgba(247, 220, 148, 0.5), 0 0 18px rgba(247, 220, 148, 0.38); }
+  100% { transform: scale(1); box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28); }
+}
+
 .bottom-pile-cards {
   display: flex;
   align-items: center;
@@ -738,6 +814,20 @@ html, body {
   gap: 10px;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+.declare-bar {
+  padding: 4px 10px;
+  border-radius: 12px;
+  background: rgba(247, 220, 148, 0.1);
+  border: 1px solid rgba(247, 220, 148, 0.32);
+  box-shadow: 0 0 18px rgba(247, 220, 148, 0.16);
+  animation: declareGlow 1.6s ease-in-out infinite;
+}
+
+@keyframes declareGlow {
+  0%, 100% { box-shadow: 0 0 12px rgba(247, 220, 148, 0.14); }
+  50%      { box-shadow: 0 0 22px rgba(247, 220, 148, 0.32); }
 }
 
 .declare-label,

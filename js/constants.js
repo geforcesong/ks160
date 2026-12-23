@@ -46,9 +46,9 @@
 
   // 速度档位（毫秒）
   const SPEED_CONFIG = {
-    slow:   { dealStep: 42, aiThink: 950, trickPause: 1850, label: '舒缓' },
-    normal: { dealStep: 20, aiThink: 560, trickPause: 1250, label: '标准' },
-    fast:   { dealStep: 8,  aiThink: 240, trickPause: 720,  label: '疾速' }
+    slow:   { dealStep: 105, aiThink: 950, trickPause: 1850, label: '舒缓' },
+    normal: { dealStep: 58, aiThink: 560, trickPause: 1250, label: '标准' },
+    fast:   { dealStep: 26,  aiThink: 240, trickPause: 720,  label: '疾速' }
   };
 
   const STORAGE_KEY = 'ks160_save_v1';
