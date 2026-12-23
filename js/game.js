@@ -381,26 +381,27 @@
       // 展示中央牌堆，稍作停顿让玩家看清发牌开始
       this.ui.showDealPile(totalDeal);
       this.ui.setActiveSeat(startSeat);
-      await this.sleep(220, token);
+      await this.sleep(260, token);
+
+      let lastHumanDeclareSig = '';
 
       for (let round = 0; round < C.HAND_SIZE; round++) {
         const speed = C.SPEED_CONFIG[this.speedKey];
         const roundStartSeat = (startSeat + round) % 4; // 发牌起始家每轮轮转，更接近真实发牌
 
+        // 一张一张依次发向四家，让每一张牌的落点都看得清
         for (let step = 0; step < 4; step++) {
           const seat = (roundStartSeat + step) % 4;
           this.state.hands[seat].push(dealPool[idx++]);
-          // 依次飞出牌背到对应座位
           this.ui.animateDealCard(seat, speed.dealStep);
+          this.ui.updateDealPile(totalDeal - idx);
+          this.ui.updateCardCounts(this.state.hands, 0);
+          if (seat === 0) {
+            this.ui.renderHumanHand(this.state.hands[0], this.selectedIds, this.state);
+          }
+          if (round % 2 === 0 && step === 0) Sound.playDeal();
+          await this.sleep(speed.dealStep, token);
         }
-
-        if (round % 2 === 0) Sound.playDeal();
-        this.ui.updateDealPile(totalDeal - (round + 1) * 4);
-        this.ui.updateCardCounts(this.state.hands, 0);
-        this.ui.renderHumanHand(this.state.hands[0], this.selectedIds, this.state);
-
-        // 实时检查人类玩家是否可亮主/反主/加固，或选择不亮主
-        this.refreshLiveDeclareBarDuringDeal();
 
         // 电脑在发牌中后段智能评估亮主/反主
         if (round >= 14 && round % 5 === 0) {
@@ -415,13 +416,34 @@
             );
             if (pick) {
               this.applyDeclaration(aiSeat, pick);
-              this.refreshLiveDeclareBarDuringDeal();
               break;
             }
           }
         }
 
-        await this.sleep(speed.dealStep, token);
+        // 每轮结束实时刷新亮主栏（可亮主 / 反主 / 加固 / 不亮主）
+        this.refreshLiveDeclareBarDuringDeal();
+
+        // 出现新的亮主/反主机会时停下来，给玩家看牌、思考花色和是否亮主的时间
+        const humanOpts = (!this.state.humanDeclinedDeclare && !this.autoPlay)
+          ? R.getAvailableDeclarations(
+              this.state.hands[0],
+              this.state.levelRank,
+              this.state.declaration,
+              0
+            )
+          : [];
+        const humanSig = humanOpts.map(o => `${o.actionType}:${o.suit}:${o.count}`).join(',');
+        if (humanSig && humanSig !== lastHumanDeclareSig) {
+          lastHumanDeclareSig = humanSig;
+          const optLabels = humanOpts.map(o => o.label).join(' / ');
+          this.ui.showCenterBanner(`摸到 ${optLabels}，看看手牌再决定是否亮主`, speed.declarePause + 600);
+          await this.sleep(speed.declarePause, token);
+        } else if ((round + 1) % 10 === 0 && round < C.HAND_SIZE - 1) {
+          // 每满 10 轮给一个短暂的看牌停顿
+          this.ui.showCenterBanner(`已各发 ${round + 1} 张牌，稍作看牌`, speed.milestonePause + 450);
+          await this.sleep(speed.milestonePause, token);
+        }
       }
 
       // 发牌结束：收起中央牌堆，亮出 8 张底牌牌背

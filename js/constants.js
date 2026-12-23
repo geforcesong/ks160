@@ -45,10 +45,11 @@
   ];
 
   // 速度档位（毫秒）
+  // dealStep: 每发一张牌的间隔；milestonePause: 每发满 10 张的看牌停顿；declarePause: 出现亮主机会时的思考停顿
   const SPEED_CONFIG = {
-    slow:   { dealStep: 105, aiThink: 950, trickPause: 1850, label: '舒缓' },
-    normal: { dealStep: 58, aiThink: 560, trickPause: 1250, label: '标准' },
-    fast:   { dealStep: 26,  aiThink: 240, trickPause: 720,  label: '疾速' }
+    slow:   { dealStep: 100, milestonePause: 900, declarePause: 1500, aiThink: 950, trickPause: 1850, label: '舒缓' },
+    normal: { dealStep: 65,  milestonePause: 550, declarePause: 1000, aiThink: 560, trickPause: 1250, label: '标准' },
+    fast:   { dealStep: 28,  milestonePause: 200, declarePause: 420,  aiThink: 240, trickPause: 720,  label: '疾速' }
   };
 
   const STORAGE_KEY = 'ks160_save_v1';
