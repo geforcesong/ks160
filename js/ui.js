@@ -72,6 +72,9 @@
         btnSpeed: document.getElementById('btn-speed'),
         btnAuto: document.getElementById('btn-auto'),
         btnSound: document.getElementById('btn-sound'),
+        btnMusic: document.getElementById('btn-music'),
+        musicWrap: document.getElementById('music-menu-wrap'),
+        musicMenu: document.getElementById('music-menu'),
         btnRules: document.getElementById('btn-rules'),
         btnReset: document.getElementById('btn-reset'),
 

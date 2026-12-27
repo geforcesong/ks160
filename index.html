@@ -57,6 +57,22 @@
         <button class="icon-btn" id="btn-speed" title="切换游戏速度">标准</button>
         <button class="icon-btn" id="btn-auto" title="开启/关闭智能托管">托管</button>
         <button class="icon-btn" id="btn-sound" title="开关游戏音效">音效 开</button>
+        <div class="music-menu-wrap" id="music-menu-wrap">
+          <button class="icon-btn" id="btn-music" title="背景音乐：点击选择曲目或关闭" aria-haspopup="true">音乐 水乡</button>
+          <div class="music-menu hidden" id="music-menu" role="menu" aria-label="背景音乐曲目">
+            <button class="music-option" role="menuitem" data-music-option="track:0">
+              <span class="music-option-name">水乡小调</span>
+              <span class="music-option-desc">古筝 · 江南五声 · 舒缓</span>
+            </button>
+            <button class="music-option" role="menuitem" data-music-option="track:1">
+              <span class="music-option-name">牌桌闲趣</span>
+              <span class="music-option-desc">电钢 · 轻爵士摇摆</span>
+            </button>
+            <button class="music-option" role="menuitem" data-music-option="off">
+              <span class="music-option-name">关闭音乐</span>
+            </button>
+          </div>
+        </div>
         <button class="icon-btn" id="btn-rules" title="查看昆山160分规则">规则</button>
         <button class="icon-btn danger-soft" id="btn-reset" title="从5重开并清空当前级别">重打</button>
       </div>
@@ -285,6 +301,7 @@
   <script defer src="js/cardRenderer.js"></script>
   <script defer src="js/rules.js"></script>
   <script defer src="js/sound.js"></script>
+  <script defer src="js/bgm.js"></script>
   <script defer src="js/ai.js"></script>
   <script defer src="js/ui.js"></script>
   <script defer src="js/game.js"></script>

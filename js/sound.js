@@ -13,8 +13,8 @@
       this.lastSelectTime = 0;
     }
 
-    unlock() {
-      if (!this.enabled) return null;
+    // 获取（或创建）共享 AudioContext：音效与背景音乐共用同一个上下文
+    getContext() {
       if (!this.ctx) {
         const AudioCtx = global.AudioContext || global.webkitAudioContext;
         if (!AudioCtx) return null;
@@ -24,6 +24,11 @@
         this.ctx.resume().catch(() => {});
       }
       return this.ctx;
+    }
+
+    unlock() {
+      if (!this.enabled) return null;
+      return this.getContext();
     }
 
     setEnabled(flag) {

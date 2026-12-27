@@ -7,6 +7,7 @@
   const R = KS160.Rules;
   const AI = KS160.AI;
   const Sound = KS160.Sound;
+  const Music = KS160.Music;
 
   class Kunshan160Game {
     constructor() {
@@ -18,6 +19,8 @@
       this.saveData = loaded.data;
       this.speedKey = this.saveData.speedKey || 'normal';
       this.soundEnabled = this.saveData.soundEnabled !== false;
+      this.musicEnabled = this.saveData.musicEnabled !== false;
+      this.musicTrack = this.saveData.musicTrack;
       this.trackerVisible = !!this.saveData.trackerVisible;
       this.autoPlay = false;
 
@@ -33,6 +36,7 @@
       this.ui.applyPlayers();
 
       Sound.setEnabled(this.soundEnabled);
+      Music.setup(this.musicEnabled, this.musicTrack);
 
       // 单局运行时状态
       this.state = {
@@ -81,6 +85,8 @@
         dealerSeat: -1,
         speedKey: 'normal',
         soundEnabled: true,
+        musicEnabled: true,
+        musicTrack: 0,
         trackerVisible: false,
         players: null,
         career: { rounds: 0, usWins: 0, usClears: 0, themClears: 0 }
@@ -104,6 +110,11 @@
               ? parsed.dealerSeat : -1,
             speedKey: C.SPEED_CONFIG[parsed.speedKey] ? parsed.speedKey : 'normal',
             soundEnabled: parsed.soundEnabled !== false,
+            musicEnabled: parsed.musicEnabled !== false,
+            musicTrack: Math.min(
+              Music.trackCount - 1,
+              Math.max(0, Math.floor(Number(parsed.musicTrack)) || 0)
+            ),
             trackerVisible: !!parsed.trackerVisible,
             players: KS160.Players.normalize(parsed.players),
             career: Object.assign({ rounds: 0, usWins: 0, usClears: 0, themClears: 0 }, parsed.career || {})
@@ -130,6 +141,8 @@
           dealerSeat: this.state.dealerSeat,
           speedKey: this.speedKey,
           soundEnabled: this.soundEnabled,
+          musicEnabled: this.musicEnabled,
+          musicTrack: this.musicTrack,
           trackerVisible: this.trackerVisible,
           players: this.saveData.players,
           career: this.state.career
@@ -144,17 +157,43 @@
       this.ui.el.btnSpeed.textContent = C.SPEED_CONFIG[this.speedKey].label;
       this.ui.el.btnSound.textContent = this.soundEnabled ? '音效 开' : '音效 关';
       this.ui.el.btnSound.classList.toggle('active', this.soundEnabled);
+      const musicDef = Music.getTrackDef(this.musicTrack);
+      this.ui.el.btnMusic.textContent = this.musicEnabled ? `音乐 ${musicDef.shortName}` : '音乐 关';
+      this.ui.el.btnMusic.classList.toggle('active', this.musicEnabled);
+      this.syncMusicMenu();
       this.ui.el.btnTracker.classList.toggle('active', this.trackerVisible);
       this.ui.el.trackerPanel.classList.toggle('hidden', !this.trackerVisible);
       this.ui.el.btnAuto.classList.toggle('active', this.autoPlay);
       this.ui.el.seatAuto0.classList.toggle('hidden', !this.autoPlay);
     }
 
+    // 刷新背景音乐下拉菜单的选中态
+    syncMusicMenu() {
+      const menu = this.ui.el.musicMenu;
+      if (!menu) return;
+      menu.querySelectorAll('[data-music-option]').forEach((btn) => {
+        const opt = btn.getAttribute('data-music-option');
+        const active = opt === 'off'
+          ? !this.musicEnabled
+          : this.musicEnabled && opt === `track:${this.musicTrack}`;
+        btn.classList.toggle('active', active);
+      });
+    }
+
+    // 关闭背景音乐下拉菜单
+    closeMusicMenu() {
+      if (this.ui.el.musicMenu) this.ui.el.musicMenu.classList.add('hidden');
+    }
+
     bindUIEvents() {
       const el = this.ui.el;
 
-      // 任意用户交互解锁 Web Audio
-      document.addEventListener('pointerdown', () => Sound.unlock(), { passive: true });
+      // 任意用户交互解锁 Web Audio；首次手势同时启动已启用的背景音乐
+      document.addEventListener('pointerdown', (e) => {
+        Sound.getContext();
+        if (e.target && e.target.closest && e.target.closest('#music-menu-wrap')) return;
+        Music.onUserGesture();
+      }, { passive: true });
 
       // 手牌选牌回调
       this.ui.onCardToggle = (cardId, willSelect) => {
@@ -176,6 +215,43 @@
         Sound.setEnabled(this.soundEnabled);
         this.syncToolbarPrefs();
         this.persistSave();
+      });
+
+      // 背景音乐：点击按钮展开曲目菜单
+      el.btnMusic.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!el.musicMenu) return;
+        el.musicMenu.classList.toggle('hidden');
+      });
+
+      if (el.musicMenu) {
+        el.musicMenu.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-music-option]');
+          if (!btn) return;
+          const opt = btn.getAttribute('data-music-option');
+          if (opt === 'off') {
+            this.musicEnabled = false;
+          } else {
+            const idx = Number(opt.split(':')[1]) || 0;
+            this.musicEnabled = true;
+            this.musicTrack = Math.min(Music.trackCount - 1, Math.max(0, idx));
+          }
+          Music.setup(this.musicEnabled, this.musicTrack);
+          Music.setEnabled(this.musicEnabled);
+          this.syncToolbarPrefs();
+          this.persistSave();
+          this.closeMusicMenu();
+        });
+      }
+
+      // 点击空白处或按 Esc 收起音乐菜单
+      document.addEventListener('click', (e) => {
+        if (!el.musicMenu || el.musicMenu.classList.contains('hidden')) return;
+        if (el.musicWrap && el.musicWrap.contains(e.target)) return;
+        this.closeMusicMenu();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') this.closeMusicMenu();
       });
 
       el.btnSpeed.addEventListener('click', () => {

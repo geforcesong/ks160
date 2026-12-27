@@ -299,6 +299,65 @@ html, body {
   color: #ffc2bc;
 }
 
+/* 背景音乐曲目菜单 */
+.music-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.music-menu {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 188px;
+  padding: 6px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(22, 40, 30, 0.98), rgba(8, 25, 18, 0.98));
+  border: 1px solid rgba(229, 193, 113, 0.35);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
+}
+
+.music-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.music-option:hover {
+  background: rgba(229, 193, 113, 0.16);
+}
+
+.music-option-desc {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.music-option.active {
+  background: rgba(229, 193, 113, 0.2);
+  color: var(--gold-bright);
+}
+
+.music-option.active .music-option-name::after {
+  content: " ✓";
+}
+
 /* ==================== 牌桌主舞台 ==================== */
 .table-stage {
   position: relative;
