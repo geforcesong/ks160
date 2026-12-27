@@ -162,7 +162,6 @@
       this.ui.el.btnMusic.textContent = this.musicEnabled ? `音乐 ${musicDef.shortName}` : '音乐 关';
       this.ui.el.btnMusic.classList.toggle('active', this.musicEnabled);
       this.syncMusicMenu();
-      this.updateMusicHint();
       this.ui.el.btnTracker.classList.toggle('active', this.trackerVisible);
       this.ui.el.trackerPanel.classList.toggle('hidden', !this.trackerVisible);
       this.ui.el.btnAuto.classList.toggle('active', this.autoPlay);
@@ -190,39 +189,23 @@
     // 页面加载后立即启动 / 排程背景音乐：
     // - 浏览器允许自动播放（站点设为允许等）时，打开页面即出声；
     // - 被自动播放策略拦截时，音乐已排程待命（playing=true，AudioContext 挂起），
-    //   首次点击 / 触摸 / 按键任意位置恢复上下文后即开始播放，并在此期间显示待命提示。
+    //   首次点击 / 触摸 / 按键任意位置恢复上下文后即开始播放。
     armMusicOnLoad() {
-      if (!this.musicEnabled) {
-        this.updateMusicHint();
-        return;
-      }
+      if (!this.musicEnabled) return;
       Music.onUserGesture();
       const ctx = Music.ctx || (KS160.Sound && KS160.Sound.ctx);
       if (ctx && !this._musicStateBound) {
         this._musicStateBound = true;
         ctx.addEventListener('statechange', () => {
           if (Music.playing && Music.ctx && Music.ctx.state === 'running') Music._pump();
-          this.updateMusicHint();
         });
       }
-      // resume() 是异步的：稍后再核对一次提示状态，避免允许自动播放时闪现提示
-      setTimeout(() => this.updateMusicHint(), 220);
-    }
-
-    // 音乐已开启但被浏览器自动播放策略挂起时，显示“点击任意位置开启音乐”的提示
-    updateMusicHint() {
-      const hint = this.ui.el.musicHint;
-      if (!hint) return;
-      const ctx = Music.ctx;
-      const waiting = this.musicEnabled && Music.playing && ctx && ctx.state !== 'running';
-      hint.classList.toggle('hidden', !waiting);
     }
 
     // 任意用户手势：恢复 AudioContext，并让待命的背景音乐立即开始播放
     unlockAudioOnGesture() {
       Sound.getContext();
       Music.onUserGesture();
-      setTimeout(() => this.updateMusicHint(), 150);
     }
 
     bindUIEvents() {
@@ -232,9 +215,6 @@
       const handleGesture = () => this.unlockAudioOnGesture();
       document.addEventListener('pointerdown', handleGesture, { passive: true });
       document.addEventListener('keydown', handleGesture);
-      if (el.musicHint) {
-        el.musicHint.addEventListener('click', handleGesture);
-      }
 
       // 手牌选牌回调
       this.ui.onCardToggle = (cardId, willSelect) => {

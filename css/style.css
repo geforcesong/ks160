@@ -358,53 +358,6 @@ html, body {
   content: " ✓";
 }
 
-/* 背景音乐待命提示（被自动播放策略拦截时显示） */
-.music-hint {
-  position: fixed;
-  top: 68px;
-  left: 50%;
-  z-index: 40;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 16px;
-  border-radius: 999px;
-  border: 1px solid rgba(247, 220, 148, 0.78);
-  background: linear-gradient(180deg, #f7dc94 0%, #e5c171 100%);
-  color: #2a1c08;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.2px;
-  white-space: nowrap;
-  cursor: pointer;
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45), 0 0 0 0 rgba(247, 220, 148, 0.55);
-  animation: musicHintPulse 1.8s ease-out infinite;
-  transition: transform 0.15s ease, filter 0.15s ease;
-}
-
-.music-hint:hover {
-  transform: translateX(-50%) translateY(-1px);
-  filter: brightness(1.05);
-}
-
-.music-hint:active {
-  transform: translateX(-50%) translateY(0);
-}
-
-@keyframes musicHintPulse {
-  0% { box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45), 0 0 0 0 rgba(247, 220, 148, 0.5); }
-  70% { box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45), 0 0 0 12px rgba(247, 220, 148, 0); }
-  100% { box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45), 0 0 0 0 rgba(247, 220, 148, 0); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .music-hint {
-    animation: none;
-  }
-}
-
 /* ==================== 牌桌主舞台 ==================== */
 .table-stage {
   position: relative;
