@@ -75,6 +75,7 @@
         btnMusic: document.getElementById('btn-music'),
         musicWrap: document.getElementById('music-menu-wrap'),
         musicMenu: document.getElementById('music-menu'),
+        musicHint: document.getElementById('music-hint'),
         btnRules: document.getElementById('btn-rules'),
         btnReset: document.getElementById('btn-reset'),
 

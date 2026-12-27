@@ -66,6 +66,7 @@
 
       this.bindUIEvents();
       this.syncToolbarPrefs();
+      this.armMusicOnLoad();
       this.ui.updateTopHUD(this.state);
       this.ui.setDockMode('status');
       this.ui.setStatusText('欢迎体验正统昆山 160 分，准备就绪！', true);
@@ -161,6 +162,7 @@
       this.ui.el.btnMusic.textContent = this.musicEnabled ? `音乐 ${musicDef.shortName}` : '音乐 关';
       this.ui.el.btnMusic.classList.toggle('active', this.musicEnabled);
       this.syncMusicMenu();
+      this.updateMusicHint();
       this.ui.el.btnTracker.classList.toggle('active', this.trackerVisible);
       this.ui.el.trackerPanel.classList.toggle('hidden', !this.trackerVisible);
       this.ui.el.btnAuto.classList.toggle('active', this.autoPlay);
@@ -185,16 +187,54 @@
       if (this.ui.el.musicMenu) this.ui.el.musicMenu.classList.add('hidden');
     }
 
+    // 页面加载后立即启动 / 排程背景音乐：
+    // - 浏览器允许自动播放（站点设为允许等）时，打开页面即出声；
+    // - 被自动播放策略拦截时，音乐已排程待命（playing=true，AudioContext 挂起），
+    //   首次点击 / 触摸 / 按键任意位置恢复上下文后即开始播放，并在此期间显示待命提示。
+    armMusicOnLoad() {
+      if (!this.musicEnabled) {
+        this.updateMusicHint();
+        return;
+      }
+      Music.onUserGesture();
+      const ctx = Music.ctx || (KS160.Sound && KS160.Sound.ctx);
+      if (ctx && !this._musicStateBound) {
+        this._musicStateBound = true;
+        ctx.addEventListener('statechange', () => {
+          if (Music.playing && Music.ctx && Music.ctx.state === 'running') Music._pump();
+          this.updateMusicHint();
+        });
+      }
+      // resume() 是异步的：稍后再核对一次提示状态，避免允许自动播放时闪现提示
+      setTimeout(() => this.updateMusicHint(), 220);
+    }
+
+    // 音乐已开启但被浏览器自动播放策略挂起时，显示“点击任意位置开启音乐”的提示
+    updateMusicHint() {
+      const hint = this.ui.el.musicHint;
+      if (!hint) return;
+      const ctx = Music.ctx;
+      const waiting = this.musicEnabled && Music.playing && ctx && ctx.state !== 'running';
+      hint.classList.toggle('hidden', !waiting);
+    }
+
+    // 任意用户手势：恢复 AudioContext，并让待命的背景音乐立即开始播放
+    unlockAudioOnGesture() {
+      Sound.getContext();
+      Music.onUserGesture();
+      setTimeout(() => this.updateMusicHint(), 150);
+    }
+
     bindUIEvents() {
       const el = this.ui.el;
 
-      // 任意用户交互解锁 Web Audio；首次手势同时启动已启用的背景音乐
-      // 注意：不能排除「音乐」按钮/菜单区域——否则首次点击恰好落在音乐按钮上时，
-      // AudioContext 会被静默恢复但音乐从未开始排程，界面显示「音乐 水乡」选中却没声音
-      document.addEventListener('pointerdown', () => {
-        Sound.getContext();
-        Music.onUserGesture();
-      }, { passive: true });
+      // 任意点击 / 触摸 / 按键都算用户手势：解锁 Web Audio，并启动已排程待命的背景音乐
+      const handleGesture = () => this.unlockAudioOnGesture();
+      document.addEventListener('pointerdown', handleGesture, { passive: true });
+      document.addEventListener('keydown', handleGesture);
+      if (el.musicHint) {
+        el.musicHint.addEventListener('click', handleGesture);
+      }
 
       // 手牌选牌回调
       this.ui.onCardToggle = (cardId, willSelect) => {
