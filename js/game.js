@@ -189,9 +189,10 @@
       const el = this.ui.el;
 
       // 任意用户交互解锁 Web Audio；首次手势同时启动已启用的背景音乐
-      document.addEventListener('pointerdown', (e) => {
+      // 注意：不能排除「音乐」按钮/菜单区域——否则首次点击恰好落在音乐按钮上时，
+      // AudioContext 会被静默恢复但音乐从未开始排程，界面显示「音乐 水乡」选中却没声音
+      document.addEventListener('pointerdown', () => {
         Sound.getContext();
-        if (e.target && e.target.closest && e.target.closest('#music-menu-wrap')) return;
         Music.onUserGesture();
       }, { passive: true });
 
