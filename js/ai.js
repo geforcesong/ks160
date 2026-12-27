@@ -830,6 +830,21 @@
 
   // ==================== 6. 智能首家出牌决策 ====================
 
+  // 在候选组件中挑出「牌力最小的绝大组件」
+  // 关键：同样能稳赢时，必须用最小的顶大牌出手，把大王/小王/主级牌留给关键大墩、残局保底与抠底
+  function pickCheapestBoss(groups, effSuit, knowledge, minCount, maxCount) {
+    let best = null;
+    for (const g of groups) {
+      if (g.count < minCount) continue;
+      if (maxCount != null && g.count > maxCount) continue;
+      if (!knowledge.isBoss(effSuit, g.power, g.count)) continue;
+      if (!best || g.power < best.power || (g.power === best.power && g.count < best.count)) {
+        best = g;
+      }
+    }
+    return best;
+  }
+
   function chooseLeadPlay(seat, hand, ctx) {
     const { trumpSuit, levelRank, dealerSeat, tracker, bottomCards } = ctx;
     const knowledge = buildLiveKnowledge(seat, hand, [], ctx);
@@ -860,6 +875,12 @@
       const groups = R.groupByKey(cards, trumpSuit, levelRank);
       const bosses = groups.filter(g => knowledge.isBoss(effSuit, g.power, g.count));
       if (bosses.length >= 2) {
+        // 关键：按“甩出去最不心疼”排序，绝不把王/级牌混进甩牌（留着控场、抠底、保底更值钱）
+        bosses.sort((a, b) => {
+          const ac = getBaseKeepValue(a.cards[0], trumpSuit, levelRank, knowledge) - (a.cards[0].points || 0) * 1.5;
+          const bc = getBaseKeepValue(b.cards[0], trumpSuit, levelRank, knowledge) - (b.cards[0].points || 0) * 1.5;
+          return ac - bc;
+        });
         const take = bosses.slice(0, 3);
         const flat = [];
         for (const g of take) flat.push(...g.cards);
@@ -867,6 +888,11 @@
         if (effSuit !== 'trump' && !knowledge.allOpponentsVoidTrump) {
           const pts = R.sumPoints(flat);
           if (pts >= 15 && knowledge.remainingOutsideSuit(effSuit) < 11) return null;
+        }
+        // 主牌甩牌里若含大小王且场外还有主牌，放弃：王必须留在手里控场
+        if (effSuit === 'trump' && knowledge.remainTrumpsOutside > 0 &&
+            flat.some(c => R.getCardPower(c, trumpSuit, levelRank) >= 900)) {
+          return null;
         }
         return flat;
       }
@@ -931,9 +957,12 @@
     );
 
     if (shouldPullTrump) {
-      // 1) 顶大主对/三/四（既清主又保牌权，最凶悍）
-      const bossMultiT = tGroups.find(g => g.count >= 2 && knowledge.isBoss('trump', g.power, g.count));
-      if (bossMultiT) return bossMultiT.cards.slice();
+      // 吊主核心原则：先用普通主牌把对手的大主逼出来，王/级牌是战略储备，留给关键分墩、保底与抠底
+      // 同时绝不用带分主牌（主10/主K/主5）吊主——那等于直接把分送给对手
+      // 1) 顶大主多张：优先用普通主牌（power < 700）的顶大对/三/四，清主效率最高且不浪费王
+      //    排序上优先无分牌（主10/主K 吊主有风险），但顶大能稳赢时带分也接受
+      const bossMultiT = pickCheapestBoss(tGroups, "trump", knowledge, 2);
+      if (bossMultiT && bossMultiT.power < 700) return bossMultiT.cards.slice();
 
       // 2) 安全主牌甩牌（非残局留底期）
       if (!inEndgame) {
@@ -941,11 +970,12 @@
         if (safeTThrow) return safeTThrow;
       }
 
-      // 3) 顶大单主（保持牌权继续清主）
-      const bossSingleT = tGroups.find(g => g.count === 1 && knowledge.isBoss('trump', g.power, 1));
-      if (bossSingleT) return bossSingleT.cards.slice();
+      // 3) 普通主牌顶大单张：能稳赢又不耗战略储备，最理想的吊主牌
+      const cheapBossSingleT = pickCheapestBoss(tGroups, "trump", knowledge, 1, 1);
+      if (cheapBossSingleT && cheapBossSingleT.power < 700) return cheapBossSingleT.cards.slice();
 
-      // 4) 仅在自己没有副牌顶大单 A 可收时，才出无分中等主牌吊主（避免白白交出牌权让对手先收副牌！）
+      // 4) 无顶大普通主牌可吊：用无分中等主牌吊主（把对手的大主逼出来）
+      //    仅在自己没有副牌顶大单 A 可收时才吊，避免白白交出牌权让对手先收副牌
       const hasSafeSideAce = !!findBestSideBossLead(sideSuits, byEffSuit, knowledge, trumpSuit, levelRank, hand.length, false);
       if (!hasSafeSideAce) {
         const cleanMidT = tGroups
@@ -953,6 +983,11 @@
           .sort((a, b) => b.power - a.power)[0];
         if (cleanMidT) return cleanMidT.cards.slice();
       }
+
+      // 5) 只剩王/级牌或带分牌能稳赢：仅在对手主牌将尽（清主收官）或残局时才动用
+      const oppTrumpsLeft = knowledge.remainTrumpsOutside;
+      if (bossMultiT && (oppTrumpsLeft <= 4 || inEndgame)) return bossMultiT.cards.slice();
+      if (cheapBossSingleT && (oppTrumpsLeft <= 3 || inEndgame)) return cheapBossSingleT.cards.slice();
     }
 
     // ---------- 阶段 D：收安全的副牌顶大单张（A 或已成顶大的 K/Q） ----------
@@ -992,10 +1027,22 @@
       return asc[0].cards.slice();
     }
 
-    const bossT = tGroups.find(g => knowledge.isBoss('trump', g.power, g.count));
+    // 顶大主：出最小的顶大组（把王留给关键墩）
+    const bossT = pickCheapestBoss(tGroups, 'trump', knowledge, 1);
     if (bossT) return bossT.cards.slice();
 
-    return tGroups[0].cards.slice();
+    // 无任何顶大主：优先出无分中小主牌探路，绝不拿王/级牌当废牌扔
+    const cheapT = tGroups
+      .filter(g => g.power < 700 && R.sumPoints(g.cards) === 0)
+      .sort((a, b) => a.power - b.power)[0];
+    if (cheapT) return cheapT.cards.slice();
+
+    // 仍无干净牌：出代价最低的一组（用 keep 价值衡量，避免随手丢王）
+    const byCost = tGroups.slice().sort((a, b) =>
+      getBaseKeepValue(a.cards[0], trumpSuit, levelRank, knowledge) -
+      getBaseKeepValue(b.cards[0], trumpSuit, levelRank, knowledge)
+    );
+    return byCost[0].cards.slice();
   }
 
   // 从副牌中挑选最安全的顶大牌出牌（onlyMulti=true 仅看对/三/四，false 包含顶大单张）
@@ -1019,6 +1066,8 @@
         let score = 40 + g.count * 20 + Math.min(remOut, 20) * 1.1;
         if (g.count === 1 && g.rank === 'A') score += 6;
         if (pts > 0 && knowledge.allOpponentsVoidTrump) score += pts * 0.8;
+        // 同为顶大时，优先出牌力更小的（把 A 留给后面更关键的争墩）
+        score -= g.power * 0.4;
 
         if (score > bestScore) {
           bestScore = score;
@@ -1137,6 +1186,9 @@
         );
         const tryReq = (allowSplitTriple && req.q2 === 0) ? { q4: 0, q3: 0, q2: 1 } : req;
 
+        // 候选牌策略：4 号位用最省的能压过的牌；2/3 号位用顶大牌抢牌权。
+        // 王/级牌是否值得交出，统一由 decideBeatOrDuck 按「本墩分值 vs 储备价值」判断，
+        // 避免把战略储备牌浪费在 5 分小墩上。
         const beatMode = playersAfter === 0 ? 'beatMin' : 'beatBoss';
         const beatCand = buildFollowCandidate(
           handInSuit, leadCount, leadShape, tryReq, trumpSuit, levelRank,
@@ -1212,8 +1264,10 @@
             // 主级牌毙牌：需至少 20 分，或 4 号位 15 分
             worthRuff = effPts >= 20 || (playersAfter === 0 && effPts >= 15);
           } else {
-            // 大小王毙牌：极珍贵，非大墩分（>=25分）或残局不轻动
-            worthRuff = effPts >= 25 || (hand.length <= 10 && effPts >= 15);
+            // 大小王毙牌：战略储备，非大墩分不轻动
+            // 残局（手牌少）时放宽，为抠底/保底服务
+            const reserveFactor = hand.length <= 8 ? 0.6 : (hand.length <= 14 ? 0.85 : 1.0);
+            worthRuff = effPts >= 30 * reserveFactor || (hand.length <= 10 && effPts >= 18 * reserveFactor);
           }
 
           if (worthRuff) {
@@ -1255,31 +1309,53 @@
     const myPts = R.sumPoints(beatCand);
     const effPts = trickPts * knowledge.pointUrgency;
 
+    // 战略储备评估：压牌要交出的牌力越高（王 > 主级牌 > 副级牌 > 普通牌），本墩必须越值钱才值得
+    const isJoker = myPower >= 900;
+    const isLevelCard = myPower >= 700 && myPower < 900;
+    const highValue = isJoker || isLevelCard;
+    // 残局（手牌不多）时战略储备意义下降，为保底/抠底可以更积极动用
+    const reserveFactor = handLen <= 8 ? 0.5 : (handLen <= 14 ? 0.8 : 1.0);
+
     // 情况 1：3 号位且队友当前暂时领先，但队友并未坐稳（partnerSecure === false）
     if (partnerWinning) {
-      // 队友出的是弱牌，后面 4 号位对手极易白吃 -> 我有顶大牌就果断接管！
+      // 核心：队友已经领先，绝不能用王/级牌去压队友的牌！
+      // 只有当队友的牌确实弱（后面对手能吃掉）且本墩有足够分值时，才值得用高价值牌加固防线
       if (myIsBoss) {
-        if (leadSuit === 'trump' && myPower >= 800 && effPts < 10 && curWinner.powers[0] >= 700) {
+        if (highValue) {
+          // 王/级牌压队友：只有本墩分值很高才值得（否则是白扔战略储备）
+          const need = (isJoker ? 28 : 18) * reserveFactor;
+          if (effPts < need && handLen > 6) return duckCand;
+          // 即使分值够，队友牌力已不低时也没必要加固
+          if (curWinner.powers[0] >= 700 && effPts < need * 1.5) return duckCand;
+          return beatCand;
+        }
+        // 普通牌顶大：接管成本低，果断接管（队友弱牌会被后面对手白吃）
+        if (leadSuit === 'trump' && curWinner.powers[0] >= 700 && effPts < 10) {
           return duckCand;
         }
         return beatCand;
       }
       // 三家出大：队友领副牌弱单（<= 10）且我手里有较大无分牌（Q/J），主动盖高逼 4 号位交大牌！
-      if (leadSuit !== 'trump' && leadShape[0] === 1 && curWinner.powers[0] <= 10 && myPower >= 11 && myPts === 0) {
+      if (leadSuit !== 'trump' && leadShape[0] === 1 && curWinner.powers[0] <= 10 && myPower >= 11 && myPts === 0 && !highValue) {
         return beatCand;
       }
-      // 非顶大但本墩有重分（>=15）且队友很弱，加高防线
-      if (effPts >= 15 && leadSuit !== 'trump' && curWinner.powers[0] <= 10 && myPts === 0) {
+      // 非顶大但本墩有重分（>=15）且队友很弱，加高防线（同样不用王/级牌）
+      if (effPts >= 15 && leadSuit !== 'trump' && curWinner.powers[0] <= 10 && myPts === 0 && !highValue) {
         return beatCand;
       }
       return duckCand;
     }
 
     // 情况 2：对手当前领先
-    // 2.1 4 号位（playersAfter === 0）：能赢就尽量赢，除非 0 分且要浪费大王/小王
+    // 2.1 4 号位（playersAfter === 0）：能赢就尽量赢，但动用王/级牌必须本墩足够值钱
     if (playersAfter === 0) {
-      if (leadSuit === 'trump' && myPower >= 900 && effPts === 0 && handLen > 8) {
-        return duckCand;
+      if (isJoker) {
+        // 王是最强储备：只有大墩（>=25分）、残局收官或局势紧张时才值得交
+        const need = 25 * reserveFactor;
+        if (effPts < need && handLen > 6) return duckCand;
+      } else if (isLevelCard) {
+        const need = 15 * reserveFactor;
+        if (effPts < need && handLen > 6) return duckCand;
       }
       return beatCand;
     }
@@ -1295,9 +1371,21 @@
       return duckCand;
     }
 
-    // 防呆 C：主牌 0~5 分墩，不要盲目交出大王/小王/主级牌，留着争大墩或保底/抠底
+    // 防呆 C：主牌小墩不要盲目交出大王/小王/主级牌，留着争大墩或保底/抠底
     if (leadSuit === 'trump' && myPower >= 800 && effPts < 10 && handLen > 8) {
       if (leadShape[0] === 1) return duckCand;
+    }
+
+    // 防呆 D（非顶大压牌）：后面还有对手，用王/级牌压一个非顶大的小墩极易被超毙白送
+    if (highValue && !myIsBoss) {
+      const need = (isJoker ? 30 : 20) * reserveFactor;
+      if (effPts < need && handLen > 8) return duckCand;
+    }
+
+    // 防呆 E：2/3 号位用顶大王/级牌压小墩——即使暂时领先也不划算，王要留给后面的大墩
+    if (highValue && myIsBoss && playersAfter > 0) {
+      const need = (isJoker ? 22 : 14) * reserveFactor;
+      if (effPts < need && handLen > 10) return duckCand;
     }
 
     return beatCand;
